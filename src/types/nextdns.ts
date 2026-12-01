@@ -149,4 +149,100 @@ export interface NextDnsLogEntry {
 
 export type TimeRangeOption = '-1h' | '-24h' | '-7d' | '-30d';
 
-export type DashboardSection = 'overview' | 'domains' | 'devices' | 'logs' | 'rules';
+export type DashboardSection = 'overview' | 'domains' | 'devices' | 'logs' | 'rules' | 'ai' | 'zrok';
+
+export interface ZrokShare {
+  shareToken?: string;
+  token?: string;
+  zId?: string;
+  envZId?: string;
+  shareMode?: string;
+  backendMode?: string;
+  frontendEndpoint?: string;
+  frontendEndpoints?: string[];
+  backendProxyEndpoint?: string;
+  reserved?: boolean;
+  limited?: boolean;
+  createdAt?: number;
+  updatedAt?: number;
+  activity?: Array<{ rx?: number; tx?: number; time?: number }>;
+}
+
+export interface ZrokEnvironmentItem {
+  environment: {
+    zId: string;
+    description?: string;
+    host?: string;
+    address?: string;
+    limited?: boolean;
+    createdAt?: number;
+    updatedAt?: number;
+  };
+  shares?: ZrokShare[];
+  limited?: boolean;
+}
+
+export interface ZrokOverview {
+  accountLimited?: boolean;
+  environments?: ZrokEnvironmentItem[];
+}
+
+export interface ZrokMetricsSample {
+  rx?: number;
+  tx?: number;
+  timestamp?: number;
+}
+
+export interface ZrokMetricsResponse {
+  scope?: string;
+  id?: string;
+  period?: number;
+  samples?: ZrokMetricsSample[];
+}
+
+export interface KnownAiService {
+  id: string;
+  name: string;
+  domains: string[];
+}
+
+export interface AiAgentReport {
+  agentName: string;
+  role: string;
+  findings: string;
+  actionsSummary: string;
+}
+
+export interface AiExecutionStepResult {
+  profileId: string;
+  profileName: string;
+  area: string;
+  detail: string;
+  applied: boolean;
+  error?: string;
+}
+
+export interface AiAutonomousSetupResponse {
+  timestamp: string;
+  autoApplied: boolean;
+  plan: {
+    overallStrategy: string;
+    agentReports: AiAgentReport[];
+    profilePlans: Array<{
+      profileId: string;
+      profileName: string;
+      summary: string;
+      blocklistsToAdd: string[];
+      nativesToAdd: string[];
+      denylistToAdd: string[];
+      allowlistToAdd: string[];
+    }>;
+  };
+  executionResults: AiExecutionStepResult[];
+}
+
+export interface AiAutonomousCycleResponse {
+  timestamp: string;
+  verdict: string;
+  blockedDomains: Array<{ domain: string; reason: string; applied: boolean }>;
+}

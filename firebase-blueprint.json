@@ -1,0 +1,192 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public-safe user workspace preferences without PII.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "preferredTheme": {
+          "type": "string",
+          "enum": ["light", "dark"]
+        },
+        "defaultTimeRange": {
+          "type": "string",
+          "enum": ["-1h", "-24h", "-7d", "-30d"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "preferredTheme", "defaultTimeRange", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII document for the authenticated user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "AiRunRecord": {
+      "title": "AiRunRecord",
+      "description": "Audit log of an autonomous AI NextDNS setup run.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "profileId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "profileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "preset": {
+          "type": "string",
+          "enum": ["echilibrat", "fortareata", "familie"]
+        },
+        "aiPolicy": {
+          "type": "string",
+          "enum": ["allow-known", "neutral", "block-all"]
+        },
+        "overallStrategy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "appliedCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "profileId",
+        "profileName",
+        "preset",
+        "aiPolicy",
+        "overallStrategy",
+        "appliedCount",
+        "createdAt"
+      ]
+    },
+    "SavedPreset": {
+      "title": "SavedPreset",
+      "description": "Saved autonomous NextDNS configuration preset owned by a user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "goal": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "preset": {
+          "type": "string",
+          "enum": ["echilibrat", "fortareata", "familie"]
+        },
+        "aiPolicy": {
+          "type": "string",
+          "enum": ["allow-known", "neutral", "block-all"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "title", "goal", "preset", "aiPolicy", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "User workspace preferences keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/private/info": {
+      "schema": "UserPrivateInfo",
+      "description": "Isolated private email record readable only by the owning user."
+    },
+    "/users/{userId}/aiRuns/{runId}": {
+      "schema": "AiRunRecord",
+      "description": "History of autonomous NextDNS AI configuration runs per user."
+    },
+    "/users/{userId}/savedPresets/{presetId}": {
+      "schema": "SavedPreset",
+      "description": "User-saved autonomous NextDNS presets and custom objectives."
+    }
+  }
+}

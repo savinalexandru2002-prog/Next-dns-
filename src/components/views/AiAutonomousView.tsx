@@ -1,0 +1,696 @@
+import { useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  Bookmark,
+  Bot,
+  CheckCircle2,
+  Cpu,
+  Play,
+  RefreshCw,
+  ShieldCheck,
+  Sliders,
+  Square,
+  Trash2,
+} from 'lucide-react';
+import {
+  fetchAiCatalog,
+  runAutonomousCycle,
+  runAutonomousSetup,
+} from '../../services/nextdnsClient';
+import { useFirebase } from '../FirebaseProvider';
+import type {
+  AiAutonomousCycleResponse,
+  AiAutonomousSetupResponse,
+  KnownAiService,
+  NextDnsProfileSummary,
+} from '../../types/nextdns';
+
+interface AiAutonomousViewProps {
+  sessionToken: string;
+  profiles: NextDnsProfileSummary[];
+  selectedProfileId: string;
+  onAccountUpdated: () => Promise<void>;
+}
+
+const PRESET_OPTIONS = [
+  {
+    id: 'echilibrat' as const,
+    title: 'Echilibrat & Rapid',
+    description:
+      'Activează filtrele esențiale de securitate, OISD + NextDNS Recommended, CNAME flattening și Cache Boost fără a bloca site-uri uzuale.',
+  },
+  {
+    id: 'fortareata' as const,
+    title: 'Fortăreață Maximă',
+    description:
+      'Activează toate protecțiile anti-amenințări (inclusiv NRD, DGA, DDNS), HaGeZi Pro + OISD, blocare telemetrie OS și anonimizare IP.',
+  },
+  {
+    id: 'familie' as const,
+    title: 'Familie & Protecție',
+    description:
+      'Optimizează securitatea completă împreună cu SafeSearch, blocare bypass DNS și filtrare strictă a conținutului sensibil.',
+  },
+];
+
+export function AiAutonomousView({
+  sessionToken,
+  profiles,
+  selectedProfileId,
+  onAccountUpdated,
+}: AiAutonomousViewProps) {
+  const [catalog, setCatalog] = useState<KnownAiService[]>([]);
+  const [scope, setScope] = useState<'all' | 'current'>('all');
+  const [preset, setPreset] = useState<'echilibrat' | 'fortareata' | 'familie'>('echilibrat');
+  const [aiPolicy, setAiPolicy] = useState<'allow-known' | 'neutral' | 'block-all'>('allow-known');
+  const [customGoal, setCustomGoal] = useState('');
+  const [autoApply, setAutoApply] = useState(true);
+
+  const [runningSetup, setRunningSetup] = useState(false);
+  const [setupError, setSetupError] = useState<string | null>(null);
+  const [setupResult, setSetupResult] = useState<AiAutonomousSetupResponse | null>(null);
+
+  // Continuous Autonomous Monitor Loop
+  const [autopilotIntervalMin, setAutopilotIntervalMin] = useState<number>(0);
+  const [runningCycle, setRunningCycle] = useState(false);
+  const [cycleHistory, setCycleHistory] = useState<AiAutonomousCycleResponse[]>([]);
+  const [cycleError, setCycleError] = useState<string | null>(null);
+
+  const {
+    user,
+    aiRuns,
+    savedPresets,
+    signInWithGoogle,
+    persistAiRun,
+    persistPreset,
+    removePreset,
+  } = useFirebase();
+
+  const [presetTitle, setPresetTitle] = useState('');
+  const [savingPreset, setSavingPreset] = useState(false);
+
+  useEffect(() => {
+    fetchAiCatalog()
+      .then(setCatalog)
+      .catch(() => setCatalog([]));
+  }, []);
+
+  const executeSetup = async () => {
+    if (runningSetup) return;
+    setRunningSetup(true);
+    setSetupError(null);
+    try {
+      const res = await runAutonomousSetup(sessionToken, {
+        scope,
+        profileId: selectedProfileId,
+        preset,
+        aiServicesPolicy: aiPolicy,
+        customGoal: customGoal.trim(),
+        autoApply,
+      });
+      setSetupResult(res);
+      if (res.autoApplied) {
+        await onAccountUpdated();
+      }
+      if (user) {
+        const activeProfileName =
+          profiles.find((p) => p.id === selectedProfileId)?.name || selectedProfileId;
+        await persistAiRun({
+          profileId: selectedProfileId,
+          profileName: activeProfileName,
+          preset,
+          aiPolicy,
+          overallStrategy: res.plan.overallStrategy,
+          appliedCount: res.executionResults.filter((r) => r.applied).length,
+        });
+      }
+    } catch (err) {
+      setSetupError(
+        err instanceof Error ? err.message : 'Nu am putut finaliza configurarea autonomă.'
+      );
+    } finally {
+      setRunningSetup(false);
+    }
+  };
+
+  const handleSavePreset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !presetTitle.trim() || savingPreset) return;
+    setSavingPreset(true);
+    try {
+      await persistPreset({
+        title: presetTitle.trim(),
+        goal: customGoal.trim() || `Strategie ${preset} (${aiPolicy})`,
+        preset,
+        aiPolicy,
+      });
+      setPresetTitle('');
+    } finally {
+      setSavingPreset(false);
+    }
+  };
+
+  const executeCycle = async () => {
+    if (runningCycle || !selectedProfileId) return;
+    setRunningCycle(true);
+    setCycleError(null);
+    try {
+      const res = await runAutonomousCycle(sessionToken, selectedProfileId);
+      setCycleHistory((prev) => [res, ...prev].slice(0, 12));
+      if (res.blockedDomains.length > 0) {
+        await onAccountUpdated();
+      }
+    } catch (err) {
+      setCycleError(
+        err instanceof Error ? err.message : 'Ciclul de monitorizare autonomă a eșuat.'
+      );
+      setAutopilotIntervalMin(0);
+    } finally {
+      setRunningCycle(false);
+    }
+  };
+
+  useEffect(() => {
+    if (autopilotIntervalMin <= 0) return;
+    const ms = autopilotIntervalMin * 60 * 1000;
+    const timer = window.setInterval(() => {
+      void executeCycle();
+    }, ms);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autopilotIntervalMin, selectedProfileId, sessionToken]);
+
+  const appliedSuccessCount =
+    setupResult?.executionResults.filter((r) => r.applied).length ?? 0;
+  const appliedFailCount =
+    setupResult?.executionResults.filter((r) => !r.applied).length ?? 0;
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+          Configurare autonomă AI pentru întregul cont NextDNS
+        </h2>
+        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+          Consiliul format din 4 agenți AI analizează profilurile, jurnalele recente și serviciile AI
+          cunoscute, apoi aplică autonom setările de securitate, blocklists, performanță și liste.
+        </p>
+      </div>
+
+      {/* Main Orchestrator Card */}
+      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-6">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          {/* Scope & Preset */}
+          <div className="lg:col-span-7 space-y-5">
+            <div>
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
+                1. Acoperire în cont
+              </p>
+              <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setScope('all')}
+                  className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    scope === 'all'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  Tot contul ({profiles.length} profiluri)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScope('current')}
+                  className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    scope === 'current'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  Doar profilul activ ({selectedProfileId})
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
+                2. Profil de strategie autonomă
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {PRESET_OPTIONS.map((opt) => {
+                  const selected = preset === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setPreset(opt.id)}
+                      className={`text-left rounded-lg border p-3.5 transition-colors ${
+                        selected
+                          ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/40'
+                          : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                      }`}
+                    >
+                      <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        {opt.title}
+                      </p>
+                      <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400 mt-1">
+                        {opt.description}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="ai-custom-goal"
+                className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-2"
+              >
+                3. Obiectiv personalizat (opțional)
+              </label>
+              <textarea
+                id="ai-custom-goal"
+                rows={2}
+                value={customGoal}
+                onChange={(e) => setCustomGoal(e.target.value)}
+                placeholder="Ex: Păstrează jurnalele anonime fără IP, blochează telemetria Windows/Samsung și asigură acces complet pentru ChatGPT și Claude..."
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+          </div>
+
+          {/* Known AI Services Policy + Auto-apply */}
+          <div className="lg:col-span-5 flex flex-col justify-between rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-4">
+            <div>
+              <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                Politică pentru toți AI-ii cunoscuți
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Gestionează automat accesul către platformele AI populare în listele NextDNS.
+              </p>
+
+              <div className="mt-3 flex flex-wrap gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-800">
+                {(
+                  [
+                    { id: 'allow-known', label: 'Permite toți' },
+                    { id: 'neutral', label: 'Păstrează actual' },
+                    { id: 'block-all', label: 'Blochează toți' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setAiPolicy(item.id)}
+                    className={`flex-1 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                      aiPolicy === item.id
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+
+              {catalog.length > 0 && (
+                <p className="mt-3 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                  Ecosisteme acoperite:{' '}
+                  <span className="text-slate-700 dark:text-slate-300">
+                    {catalog.map((s) => s.name).join(' · ')}
+                  </span>
+                </p>
+              )}
+            </div>
+
+            <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-medium text-slate-900 dark:text-slate-100">
+                    Execuție autonomă directă
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Aplică imediat toate setările în API-ul NextDNS
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoApply}
+                  onClick={() => setAutoApply((prev) => !prev)}
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                    autoApply ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-5 w-5 rounded-full bg-white shadow-xs transform transition-transform ${
+                      autoApply ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => void executeSetup()}
+                disabled={runningSetup}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-medium px-4 py-2.5 transition-colors"
+              >
+                {runningSetup ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    Consiliul AI configurează contul...
+                  </>
+                ) : (
+                  <>
+                    <Bot className="w-4 h-4" />
+                    {autoApply
+                      ? 'Configurează totul autonom acum'
+                      : 'Generează plan fără aplicare'}
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {setupError && (
+          <div
+            role="alert"
+            className="rounded-lg border border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/40 px-4 py-3 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2"
+          >
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{setupError}</span>
+          </div>
+        )}
+      </section>
+
+      {/* AI Execution Results */}
+      {setupResult && (
+        <div className="space-y-6">
+          {/* Strategy Summary */}
+          <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-4 mb-2">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Strategia aplicată de Consiliul AI
+              </h3>
+              <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                {setupResult.autoApplied
+                  ? `${appliedSuccessCount} modificări aplicate${appliedFailCount > 0 ? ` · ${appliedFailCount} erori` : ''}`
+                  : 'Mod previzualizare'}
+              </span>
+            </div>
+            <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+              {setupResult.plan.overallStrategy}
+            </p>
+          </section>
+
+          {/* 4 AI Agents Reports */}
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+            {setupResult.plan.agentReports.map((agent, idx) => {
+              const Icon = [ShieldCheck, Sliders, Cpu, Bot][idx % 4];
+              return (
+                <div
+                  key={`${agent.agentName}-${idx}`}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col justify-between"
+                >
+                  <div>
+                    <div className="flex items-center gap-2 text-blue-600 dark:text-blue-400 mb-2">
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        {agent.agentName}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mb-2">
+                      {agent.role}
+                    </p>
+                    <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                      {agent.findings}
+                    </p>
+                  </div>
+                  <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-400">
+                    {agent.actionsSummary}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Detailed API Execution Audit */}
+          {setupResult.executionResults.length > 0 && (
+            <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+              <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Jurnal de execuție autonomă în NextDNS
+                </h3>
+                <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                  {setupResult.executionResults.length} operațiuni
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                      <th className="py-2.5 px-5">Profil</th>
+                      <th className="py-2.5 px-5">Secțiune</th>
+                      <th className="py-2.5 px-5">Modificare aplicată</th>
+                      <th className="py-2.5 px-5 text-right">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                    {setupResult.executionResults.map((step, i) => (
+                      <tr key={`${step.profileId}-${step.area}-${i}`}>
+                        <td className="py-2.5 px-5 font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                          {step.profileName} <span className="font-mono text-slate-400">({step.profileId})</span>
+                        </td>
+                        <td className="py-2.5 px-5 text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                          {step.area}
+                        </td>
+                        <td className="py-2.5 px-5 font-mono text-slate-800 dark:text-slate-200">
+                          {step.detail}
+                        </td>
+                        <td className="py-2.5 px-5 text-right whitespace-nowrap">
+                          {step.applied ? (
+                            <span className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              Aplicat
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 font-medium text-rose-600 dark:text-rose-400">
+                              <AlertCircle className="w-3.5 h-3.5" />
+                              {step.error || 'Eșuat'}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* Continuous Autonomous Monitor Loop */}
+      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              Autopilot continuu pe jurnalele profilului ({selectedProfileId})
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Scanează periodic cererile DNS recente și blochează automat domeniile de telemetrie sau
+              amenințările noi scăpate de filtre.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
+              {[
+                { min: 0, label: 'Oprit' },
+                { min: 2, label: '2 min' },
+                { min: 5, label: '5 min' },
+                { min: 15, label: '15 min' },
+              ].map((opt) => (
+                <button
+                  key={opt.min}
+                  type="button"
+                  onClick={() => setAutopilotIntervalMin(opt.min)}
+                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    autopilotIntervalMin === opt.min
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void executeCycle()}
+              disabled={runningCycle}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+            >
+              {runningCycle ? (
+                <>
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  Scanează...
+                </>
+              ) : autopilotIntervalMin > 0 ? (
+                <>
+                  <Square className="w-3.5 h-3.5 text-emerald-600" />
+                  Rulează ciclu acum
+                </>
+              ) : (
+                <>
+                  <Play className="w-3.5 h-3.5" />
+                  Rulează ciclu acum
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+
+        {cycleError && (
+          <p className="text-xs text-rose-600 dark:text-rose-400">{cycleError}</p>
+        )}
+
+        {cycleHistory.length > 0 && (
+          <ul className="divide-y divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800 pt-2">
+            {cycleHistory.map((item, idx) => (
+              <li key={`${item.timestamp}-${idx}`} className="py-3 text-xs space-y-1">
+                <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                  <span>{new Date(item.timestamp).toLocaleTimeString('ro-RO')}</span>
+                  <span>{item.blockedDomains.length} domenii blocate automat</span>
+                </div>
+                <p className="text-slate-800 dark:text-slate-200">{item.verdict}</p>
+                {item.blockedDomains.length > 0 && (
+                  <p className="font-mono text-rose-600 dark:text-rose-400">
+                    {item.blockedDomains.map((b) => `${b.domain} (${b.reason})`).join(' · ')}
+                  </p>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {/* Persisted Firestore Saved Presets & History */}
+      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              Preseturi și istoric salvate în cloud
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Salvează obiectivele tale autonome și consultă configurările anterioare sincronizate în Firestore.
+            </p>
+          </div>
+          {!user && (
+            <button
+              type="button"
+              onClick={() => void signInWithGoogle()}
+              className="px-3.5 py-2 text-xs font-medium rounded-lg bg-slate-900 dark:bg-blue-600 text-white hover:bg-slate-800 dark:hover:bg-blue-700 transition-colors whitespace-nowrap"
+            >
+              Conectează cu Google
+            </button>
+          )}
+        </div>
+
+        {user && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Saved Presets */}
+            <div className="space-y-3">
+              <form onSubmit={(e) => void handleSavePreset(e)} className="flex gap-2">
+                <input
+                  type="text"
+                  value={presetTitle}
+                  onChange={(e) => setPresetTitle(e.target.value)}
+                  placeholder="Nume preset (ex: Mod lucru cu AI activ)..."
+                  maxLength={100}
+                  className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+                <button
+                  type="submit"
+                  disabled={savingPreset || !presetTitle.trim()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white whitespace-nowrap shrink-0"
+                >
+                  <Bookmark className="w-3.5 h-3.5" />
+                  Salvează
+                </button>
+              </form>
+
+              {savedPresets.length === 0 ? (
+                <p className="py-6 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-lg">
+                  Niciun preset salvat încă.
+                </p>
+              ) : (
+                <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {savedPresets.map((sp) => (
+                    <li key={sp.id} className="py-2.5 flex items-start justify-between gap-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPreset(sp.preset);
+                          setAiPolicy(sp.aiPolicy);
+                          setCustomGoal(sp.goal);
+                        }}
+                        className="text-left min-w-0"
+                      >
+                        <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 hover:text-blue-600 dark:hover:text-blue-400">
+                          {sp.title}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-sm">
+                          {sp.preset} · {sp.aiPolicy} · {sp.goal}
+                        </p>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void removePreset(sp.id)}
+                        aria-label={`Șterge ${sp.title}`}
+                        className="text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 shrink-0 p-1"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            {/* Persisted AI Runs */}
+            <div className="space-y-2">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Ultimele rulări autonome salvate ({aiRuns.length})
+              </p>
+              {aiRuns.length === 0 ? (
+                <p className="py-6 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-lg">
+                  Rulările autonome vor apărea automat aici după autentificarea cu Google.
+                </p>
+              ) : (
+                <ul className="divide-y divide-slate-100 dark:divide-slate-800 max-h-64 overflow-y-auto">
+                  {aiRuns.slice(0, 8).map((run) => (
+                    <li key={run.id} className="py-2.5 text-xs space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                        <span>
+                          {run.profileName} · {run.preset}
+                        </span>
+                        <span>{run.appliedCount} modificări</span>
+                      </div>
+                      <p className="text-slate-800 dark:text-slate-200 line-clamp-2">
+                        {run.overallStrategy}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

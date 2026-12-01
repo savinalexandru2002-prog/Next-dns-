@@ -1,24 +1,30 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  Bot,
   Globe,
   Laptop,
   ListChecks,
   LogOut,
   Menu,
   Moon,
+  Network,
   RefreshCw,
   ScrollText,
   Shield,
   Sun,
+  UserCircle2,
   X,
 } from 'lucide-react';
+import { AppErrorBoundary, FirebaseProvider, useFirebase } from './components/FirebaseProvider';
 import { TokenConnectView } from './components/TokenConnectView';
+import { AiAutonomousView } from './components/views/AiAutonomousView';
 import { DevicesView } from './components/views/DevicesView';
 import { DomainsView } from './components/views/DomainsView';
 import { LiveLogsView } from './components/views/LiveLogsView';
 import { OverviewView } from './components/views/OverviewView';
 import { RulesView } from './components/views/RulesView';
+import { ZrokView } from './components/views/ZrokView';
 import {
   ApiError,
   addToDomainList,
@@ -53,6 +59,8 @@ const NAV_ITEMS: Array<{
   { id: 'devices', label: 'Dispozitive & protocoale', shortLabel: 'Dispozitive', icon: Laptop },
   { id: 'logs', label: 'Jurnal timp real', shortLabel: 'Jurnal Live', icon: ScrollText },
   { id: 'rules', label: 'Reguli & securitate', shortLabel: 'Reguli', icon: Shield },
+  { id: 'ai', label: 'Consiliu AI Autonom', shortLabel: 'AI Autonom', icon: Bot },
+  { id: 'zrok', label: 'Zrok Tuneluri', shortLabel: 'Zrok', icon: Network },
 ];
 
 const TIME_RANGES: Array<{ id: TimeRangeOption; label: string }> = [
@@ -62,11 +70,18 @@ const TIME_RANGES: Array<{ id: TimeRangeOption; label: string }> = [
   { id: '-30d', label: '30 zile' },
 ];
 
-export default function App() {
-  const [darkMode, setDarkMode] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
-  });
+function DashboardApp({
+  darkMode,
+  setDarkMode,
+  timeRange,
+  setTimeRange,
+}: {
+  darkMode: boolean;
+  setDarkMode: React.Dispatch<React.SetStateAction<boolean>>;
+  timeRange: TimeRangeOption;
+  setTimeRange: React.Dispatch<React.SetStateAction<TimeRangeOption>>;
+}) {
+  const { user, authBusy, signInWithGoogle, signOutGoogle, persistPreferences } = useFirebase();
 
   const [hasServerKey, setHasServerKey] = useState(false);
   const [sessionToken, setSessionToken] = useState<string | null>(null);
@@ -75,7 +90,7 @@ export default function App() {
   const [profileDetail, setProfileDetail] = useState<NextDnsProfileDetail | null>(null);
 
   const [activeSection, setActiveSection] = useState<DashboardSection>('overview');
-  const [timeRange, setTimeRange] = useState<TimeRangeOption>('-24h');
+  const [preLoginView, setPreLoginView] = useState<'nextdns' | 'zrok'>('nextdns');
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
 
   const [analytics, setAnalytics] = useState<ProfileAnalyticsBundle | null>(null);
@@ -326,7 +341,11 @@ export default function App() {
             href="#top"
             onClick={(e) => {
               e.preventDefault();
-              if (sessionToken) setActiveSection('overview');
+              if (sessionToken) {
+                setActiveSection('overview');
+              } else {
+                setPreLoginView('nextdns');
+              }
             }}
             className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0"
           >
@@ -337,7 +356,7 @@ export default function App() {
         {/* Zone 2: Concise single-line navigation links */}
         {sessionToken ? (
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-400">
-            {NAV_ITEMS.map((item) => {
+            {NAV_ITEMS.filter((i) => i.id !== 'devices' && i.id !== 'logs').map((item) => {
               const isActive = activeSection === item.id;
               return (
                 <button
@@ -356,7 +375,30 @@ export default function App() {
             })}
           </nav>
         ) : (
-          <div className="hidden md:block" />
+          <nav className="flex items-center gap-4 sm:gap-6 text-sm font-medium text-slate-600 dark:text-slate-400">
+            <button
+              type="button"
+              onClick={() => setPreLoginView('nextdns')}
+              className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                preLoginView === 'nextdns'
+                  ? 'border-blue-600 text-slate-900 dark:text-slate-100'
+                  : 'border-transparent hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              NextDNS
+            </button>
+            <button
+              type="button"
+              onClick={() => setPreLoginView('zrok')}
+              className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                preLoginView === 'zrok'
+                  ? 'border-blue-600 text-slate-900 dark:text-slate-100'
+                  : 'border-transparent hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              Zrok Tuneluri
+            </button>
+          </nav>
         )}
 
         {/* Zone 3: 1 Primary Action */}
@@ -394,13 +436,20 @@ export default function App() {
       {/* Main Content */}
       {!sessionToken ? (
         <main className="flex-1">
-          <TokenConnectView
-            hasServerKey={hasServerKey}
-            onConnectToken={handleConnectToken}
-            onConnectServerKey={handleConnectServerKey}
-            error={connectError}
-            connecting={connecting}
-          />
+          {preLoginView === 'zrok' ? (
+            <div className="max-w-[1440px] mx-auto p-4 sm:p-6 lg:p-8">
+              <ZrokView hasNextDnsSession={false} />
+            </div>
+          ) : (
+            <TokenConnectView
+              hasServerKey={hasServerKey}
+              onConnectToken={handleConnectToken}
+              onConnectServerKey={handleConnectServerKey}
+              onOpenZrok={() => setPreLoginView('zrok')}
+              error={connectError}
+              connecting={connecting}
+            />
+          )}
         </main>
       ) : (
         <div className="flex-1 flex relative">
@@ -465,9 +514,48 @@ export default function App() {
 
             {/* Sidebar Footer Actions */}
             <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
+              {user ? (
+                <div className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                      {user.displayName || 'Cont Google'}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      {user.email}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void signOutGoogle()}
+                    disabled={authBusy}
+                    className="text-[11px] font-medium text-slate-500 hover:text-slate-900 dark:hover:text-slate-200 shrink-0"
+                  >
+                    Ieși
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void signInWithGoogle()}
+                  disabled={authBusy}
+                  className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                >
+                  <span>Conectare Google</span>
+                  <UserCircle2 className="w-4 h-4" />
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => setDarkMode((prev) => !prev)}
+                onClick={() => {
+                  const next = !darkMode;
+                  setDarkMode(next);
+                  if (user) {
+                    void persistPreferences({
+                      preferredTheme: next ? 'dark' : 'light',
+                      defaultTimeRange: timeRange,
+                    });
+                  }
+                }}
                 className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
               >
                 <span>{darkMode ? 'Temă luminoasă' : 'Temă întunecată'}</span>
@@ -511,7 +599,10 @@ export default function App() {
                 )}
               </div>
 
-              {activeSection !== 'rules' && activeSection !== 'logs' && (
+              {activeSection !== 'rules' &&
+                activeSection !== 'logs' &&
+                activeSection !== 'ai' &&
+                activeSection !== 'zrok' && (
                 <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-800">
                   {TIME_RANGES.map((tr) => (
                     <button
@@ -612,9 +703,60 @@ export default function App() {
                 onRemoveListEntry={handleRemoveListEntry}
               />
             )}
+
+            {activeSection === 'ai' && (
+              <AiAutonomousView
+                sessionToken={sessionToken}
+                profiles={profiles}
+                selectedProfileId={selectedProfileId}
+                onAccountUpdated={async () => {
+                  await loadDataForProfile(
+                    sessionToken,
+                    selectedProfileId,
+                    timeRange,
+                    selectedDeviceId
+                  );
+                }}
+              />
+            )}
+
+            {activeSection === 'zrok' && (
+              <ZrokView
+                hasNextDnsSession={true}
+                onAllowNextDnsDomain={handleQuickAllowDomain}
+              />
+            )}
           </main>
         </div>
       )}
     </div>
+  );
+}
+
+export default function App() {
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
+  });
+  const [timeRange, setTimeRange] = useState<TimeRangeOption>('-24h');
+
+  return (
+    <AppErrorBoundary>
+      <FirebaseProvider
+        currentTheme={darkMode ? 'dark' : 'light'}
+        currentTimeRange={timeRange}
+        onLoadPreferences={(prefs) => {
+          setDarkMode(prefs.preferredTheme === 'dark');
+          setTimeRange(prefs.defaultTimeRange);
+        }}
+      >
+        <DashboardApp
+          darkMode={darkMode}
+          setDarkMode={setDarkMode}
+          timeRange={timeRange}
+          setTimeRange={setTimeRange}
+        />
+      </FirebaseProvider>
+    </AppErrorBoundary>
   );
 }

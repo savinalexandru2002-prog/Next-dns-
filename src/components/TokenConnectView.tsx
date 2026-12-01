@@ -1,10 +1,23 @@
-import { useState } from 'react';
-import { Eye, EyeOff, KeyRound, ShieldCheck, ArrowRight, Server } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  ArrowRight,
+  Copy,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  Globe,
+  KeyRound,
+  Server,
+  ShieldCheck,
+} from 'lucide-react';
+import { fetchZrokAppTunnel } from '../services/zrokClient';
+import type { ZrokAppTunnelInfo } from '../services/zrokClient';
 
 interface TokenConnectViewProps {
   hasServerKey: boolean;
   onConnectToken: (token: string) => Promise<void>;
   onConnectServerKey: () => Promise<void>;
+  onOpenZrok?: () => void;
   error: string | null;
   connecting: boolean;
 }
@@ -13,11 +26,46 @@ export function TokenConnectView({
   hasServerKey,
   onConnectToken,
   onConnectServerKey,
+  onOpenZrok,
   error,
   connecting,
 }: TokenConnectViewProps) {
   const [apiKey, setApiKey] = useState('');
   const [showKey, setShowKey] = useState(false);
+  const [appTunnel, setAppTunnel] = useState<ZrokAppTunnelInfo | null>(null);
+  const [copiedZrokUrl, setCopiedZrokUrl] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = () => {
+      fetchZrokAppTunnel()
+        .then((info) => {
+          if (!cancelled) setAppTunnel(info);
+        })
+        .catch(() => undefined);
+    };
+    load();
+    if (appTunnel?.status === 'starting') {
+      const timer = window.setInterval(load, 2500);
+      return () => {
+        cancelled = true;
+        window.clearInterval(timer);
+      };
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [appTunnel?.status]);
+
+  const safeZrokUrl = (() => {
+    if (!appTunnel?.publicUrl) return null;
+    try {
+      const parsed = new URL(appTunnel.publicUrl);
+      return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : null;
+    } catch {
+      return null;
+    }
+  })();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -62,6 +110,36 @@ export function TokenConnectView({
               Deschide <span className="font-mono text-slate-800 dark:text-slate-200">my.nextdns.io/account</span>{' '}
               și copiază cheia din secțiunea API Key din partea de jos a paginii.
             </div>
+
+            {safeZrokUrl && (
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Globe className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <a
+                    href={safeZrokUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-mono font-medium text-blue-600 dark:text-blue-400 hover:underline truncate inline-flex items-center gap-1"
+                  >
+                    <span className="truncate">{safeZrokUrl}</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                  </a>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(safeZrokUrl).then(() => {
+                      setCopiedZrokUrl(true);
+                      window.setTimeout(() => setCopiedZrokUrl(false), 2000);
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 hover:underline shrink-0"
+                >
+                  <Copy className="w-3 h-3" />
+                  {copiedZrokUrl ? 'Copiat' : 'Copiază'}
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -134,6 +212,21 @@ export function TokenConnectView({
               >
                 <Server className="w-4 h-4 text-slate-500" />
                 Folosește tokenul configurat pe server
+              </button>
+            </div>
+          )}
+
+          {onOpenZrok && (
+            <div className="mt-5 pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+              <span className="text-slate-500 dark:text-slate-400">
+                Vrei să conectezi întâi tunelurile Zrok?
+              </span>
+              <button
+                type="button"
+                onClick={onOpenZrok}
+                className="font-medium text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap"
+              >
+                Deschide Zrok Tuneluri →
               </button>
             </div>
           )}

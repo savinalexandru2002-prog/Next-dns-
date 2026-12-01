@@ -5,6 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import type { Request, Response } from 'express';
+import { registerAiRoutes } from './server/aiAutonomous.ts';
+import { autoStartAppTunnelIfConfigured, registerZrokRoutes } from './server/zrokProxy.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -162,6 +164,7 @@ function handleUpstreamResult(res: Response, result: { status: number; data: unk
 async function createApp() {
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', true);
   app.use(express.json({ limit: '100kb' }));
 
   // Health & session status check (never exposes secrets)
@@ -553,6 +556,15 @@ async function createApp() {
     }
   });
 
+  // Autonomous Multi-Agent Gemini AI routes
+  registerAiRoutes(app, {
+    getApiKeyForRequest,
+    forwardNextDns,
+  });
+
+  // Zrok API proxy routes
+  registerZrokRoutes(app, PORT);
+
   // Vite dev middleware or production static assets
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
@@ -574,6 +586,7 @@ async function createApp() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`NextDNS Vizual server listening on http://0.0.0.0:${PORT}`);
+    void autoStartAppTunnelIfConfigured(PORT);
   });
 }
 

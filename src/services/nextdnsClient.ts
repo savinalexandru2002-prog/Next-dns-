@@ -1,4 +1,6 @@
 import type {
+  AiAutonomousCycleResponse,
+  AiAutonomousSetupResponse,
   BlocklistMetric,
   DestinationCountryMetric,
   DestinationGafamMetric,
@@ -7,6 +9,7 @@ import type {
   DomainMetric,
   EncryptionMetric,
   IpVersionMetric,
+  KnownAiService,
   NextDnsLogEntry,
   NextDnsProfileDetail,
   NextDnsProfileSummary,
@@ -433,3 +436,36 @@ export async function streamProfileLogs(
     }
   }
 }
+
+export async function fetchAiCatalog(): Promise<KnownAiService[]> {
+  const res = await requestJson<{ services: KnownAiService[] }>('/api/ai/catalog', null);
+  return res.services ?? [];
+}
+
+export async function runAutonomousSetup(
+  sessionToken: string,
+  payload: {
+    scope: 'all' | 'current';
+    profileId: string;
+    preset: 'echilibrat' | 'fortareata' | 'familie';
+    aiServicesPolicy: 'allow-known' | 'neutral' | 'block-all';
+    customGoal: string;
+    autoApply: boolean;
+  }
+): Promise<AiAutonomousSetupResponse> {
+  return requestJson<AiAutonomousSetupResponse>('/api/ai/autonomous-setup', sessionToken, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function runAutonomousCycle(
+  sessionToken: string,
+  profileId: string
+): Promise<AiAutonomousCycleResponse> {
+  return requestJson<AiAutonomousCycleResponse>('/api/ai/autonomous-cycle', sessionToken, {
+    method: 'POST',
+    body: JSON.stringify({ profileId }),
+  });
+}
+
