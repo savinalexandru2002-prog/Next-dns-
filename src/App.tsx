@@ -1,0 +1,620 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Activity,
+  Globe,
+  Laptop,
+  ListChecks,
+  LogOut,
+  Menu,
+  Moon,
+  RefreshCw,
+  ScrollText,
+  Shield,
+  Sun,
+  X,
+} from 'lucide-react';
+import { TokenConnectView } from './components/TokenConnectView';
+import { DevicesView } from './components/views/DevicesView';
+import { DomainsView } from './components/views/DomainsView';
+import { LiveLogsView } from './components/views/LiveLogsView';
+import { OverviewView } from './components/views/OverviewView';
+import { RulesView } from './components/views/RulesView';
+import {
+  ApiError,
+  addToDomainList,
+  checkSessionStatus,
+  connectWithApiKey,
+  connectWithServerKey,
+  disconnectSession,
+  fetchAllAnalytics,
+  fetchProfileDetail,
+  removeFromDomainList,
+  toggleDomainListEntry,
+  updatePrivacySettings,
+  updateSecuritySettings,
+} from './services/nextdnsClient';
+import type { ProfileAnalyticsBundle } from './services/nextdnsClient';
+import type {
+  DashboardSection,
+  NextDnsProfileDetail,
+  NextDnsProfileSummary,
+  NextDnsSecuritySettings,
+  TimeRangeOption,
+} from './types/nextdns';
+
+const NAV_ITEMS: Array<{
+  id: DashboardSection;
+  label: string;
+  shortLabel: string;
+  icon: typeof Activity;
+}> = [
+  { id: 'overview', label: 'Prezentare vizuală', shortLabel: 'Prezentare', icon: Activity },
+  { id: 'domains', label: 'Domenii & destinații', shortLabel: 'Domenii', icon: Globe },
+  { id: 'devices', label: 'Dispozitive & protocoale', shortLabel: 'Dispozitive', icon: Laptop },
+  { id: 'logs', label: 'Jurnal timp real', shortLabel: 'Jurnal Live', icon: ScrollText },
+  { id: 'rules', label: 'Reguli & securitate', shortLabel: 'Reguli', icon: Shield },
+];
+
+const TIME_RANGES: Array<{ id: TimeRangeOption; label: string }> = [
+  { id: '-1h', label: '1 oră' },
+  { id: '-24h', label: '24 ore' },
+  { id: '-7d', label: '7 zile' },
+  { id: '-30d', label: '30 zile' },
+];
+
+export default function App() {
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
+  });
+
+  const [hasServerKey, setHasServerKey] = useState(false);
+  const [sessionToken, setSessionToken] = useState<string | null>(null);
+  const [profiles, setProfiles] = useState<NextDnsProfileSummary[]>([]);
+  const [selectedProfileId, setSelectedProfileId] = useState<string>('');
+  const [profileDetail, setProfileDetail] = useState<NextDnsProfileDetail | null>(null);
+
+  const [activeSection, setActiveSection] = useState<DashboardSection>('overview');
+  const [timeRange, setTimeRange] = useState<TimeRangeOption>('-24h');
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
+
+  const [analytics, setAnalytics] = useState<ProfileAnalyticsBundle | null>(null);
+  const [loadingAnalytics, setLoadingAnalytics] = useState(false);
+  const [loadingProfile, setLoadingProfile] = useState(false);
+
+  const [connecting, setConnecting] = useState(false);
+  const [connectError, setConnectError] = useState<string | null>(null);
+  const [dashboardError, setDashboardError] = useState<string | null>(null);
+  const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Sync .dark class on <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    if (darkMode) {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+  }, [darkMode]);
+
+  // Check if server has optional pre-configured NEXTDNS_API_KEY
+  useEffect(() => {
+    checkSessionStatus()
+      .then((res) => setHasServerKey(res.hasServerKey))
+      .catch(() => setHasServerKey(false));
+  }, []);
+
+  // Auto-dismiss feedback toast
+  useEffect(() => {
+    if (!feedbackBanner) return;
+    const timer = window.setTimeout(() => setFeedbackBanner(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [feedbackBanner]);
+
+  const handleSessionExpired = useCallback(() => {
+    setSessionToken(null);
+    setProfiles([]);
+    setSelectedProfileId('');
+    setProfileDetail(null);
+    setAnalytics(null);
+    setConnectError('Sesiunea a expirat. Te rugăm să introduci din nou tokenul NextDNS.');
+  }, []);
+
+  const loadDataForProfile = useCallback(
+    async (token: string, profileId: string, range: TimeRangeOption, deviceId: string) => {
+      if (!token || !profileId) return;
+      setLoadingAnalytics(true);
+      setLoadingProfile(true);
+      setDashboardError(null);
+
+      try {
+        const [bundle, detail] = await Promise.all([
+          fetchAllAnalytics(token, profileId, range, deviceId || undefined),
+          fetchProfileDetail(token, profileId),
+        ]);
+        setAnalytics(bundle);
+        setProfileDetail(detail);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          handleSessionExpired();
+          return;
+        }
+        setDashboardError(
+          err instanceof Error ? err.message : 'Nu am putut încărca datele din NextDNS.'
+        );
+      } finally {
+        setLoadingAnalytics(false);
+        setLoadingProfile(false);
+      }
+    },
+    [handleSessionExpired]
+  );
+
+  useEffect(() => {
+    if (sessionToken && selectedProfileId) {
+      void loadDataForProfile(sessionToken, selectedProfileId, timeRange, selectedDeviceId);
+    }
+  }, [sessionToken, selectedProfileId, timeRange, selectedDeviceId, loadDataForProfile]);
+
+  const handleConnectToken = async (apiKey: string) => {
+    setConnecting(true);
+    setConnectError(null);
+    try {
+      const res = await connectWithApiKey(apiKey);
+      if (!res.profiles || res.profiles.length === 0) {
+        setConnectError('Nu s-a găsit niciun profil NextDNS în acest cont.');
+        return;
+      }
+      setSessionToken(res.sessionToken);
+      setProfiles(res.profiles);
+      setSelectedProfileId(res.profiles[0].id);
+      setSelectedDeviceId('');
+      setActiveSection('overview');
+    } catch (err) {
+      setConnectError(err instanceof Error ? err.message : 'Token invalid sau eroare de rețea.');
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  const handleConnectServerKey = async () => {
+    setConnecting(true);
+    setConnectError(null);
+    try {
+      const res = await connectWithServerKey();
+      if (!res.profiles || res.profiles.length === 0) {
+        setConnectError('Nu s-a găsit niciun profil în contul configurat pe server.');
+        return;
+      }
+      setSessionToken(res.sessionToken);
+      setProfiles(res.profiles);
+      setSelectedProfileId(res.profiles[0].id);
+      setSelectedDeviceId('');
+      setActiveSection('overview');
+    } catch (err) {
+      setConnectError(err instanceof Error ? err.message : 'Eroare la conectare.');
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  const handleDisconnect = async () => {
+    if (sessionToken) {
+      try {
+        await disconnectSession(sessionToken);
+      } catch {
+        // Ignore network errors on logout
+      }
+    }
+    setSessionToken(null);
+    setProfiles([]);
+    setSelectedProfileId('');
+    setProfileDetail(null);
+    setAnalytics(null);
+    setSelectedDeviceId('');
+    setConnectError(null);
+    setDashboardError(null);
+  };
+
+  const refreshCurrentProfileDetail = async () => {
+    if (!sessionToken || !selectedProfileId) return;
+    const detail = await fetchProfileDetail(sessionToken, selectedProfileId);
+    setProfileDetail(detail);
+  };
+
+  const handleQuickBlockDomain = async (domain: string) => {
+    if (!sessionToken || !selectedProfileId) return;
+    try {
+      await addToDomainList(sessionToken, selectedProfileId, 'denylist', domain);
+      setFeedbackBanner(`Domeniul ${domain} a fost adăugat în Denylist.`);
+      await refreshCurrentProfileDetail();
+    } catch (err) {
+      setDashboardError(err instanceof Error ? err.message : 'Eroare la blocarea domeniului.');
+    }
+  };
+
+  const handleQuickAllowDomain = async (domain: string) => {
+    if (!sessionToken || !selectedProfileId) return;
+    try {
+      await addToDomainList(sessionToken, selectedProfileId, 'allowlist', domain);
+      setFeedbackBanner(`Domeniul ${domain} a fost adăugat în Allowlist.`);
+      await refreshCurrentProfileDetail();
+    } catch (err) {
+      setDashboardError(err instanceof Error ? err.message : 'Eroare la permiterea domeniului.');
+    }
+  };
+
+  const handleToggleSecurity = async (key: keyof NextDnsSecuritySettings, value: boolean) => {
+    if (!sessionToken || !selectedProfileId) return;
+    await updateSecuritySettings(sessionToken, selectedProfileId, { [key]: value });
+    setProfileDetail((prev) =>
+      prev
+        ? {
+            ...prev,
+            security: { ...(prev.security ?? {}), [key]: value },
+          }
+        : prev
+    );
+    setFeedbackBanner('Setarea de securitate a fost actualizată.');
+  };
+
+  const handleTogglePrivacy = async (
+    key: 'disguisedTrackers' | 'allowAffiliate',
+    value: boolean
+  ) => {
+    if (!sessionToken || !selectedProfileId) return;
+    await updatePrivacySettings(sessionToken, selectedProfileId, { [key]: value });
+    setProfileDetail((prev) =>
+      prev
+        ? {
+            ...prev,
+            privacy: { ...(prev.privacy ?? {}), [key]: value },
+          }
+        : prev
+    );
+    setFeedbackBanner('Setarea de confidențialitate a fost actualizată.');
+  };
+
+  const handleAddListDomain = async (listType: 'denylist' | 'allowlist', domain: string) => {
+    if (!sessionToken || !selectedProfileId) return;
+    await addToDomainList(sessionToken, selectedProfileId, listType, domain);
+    await refreshCurrentProfileDetail();
+    setFeedbackBanner(
+      `${domain} a fost adăugat în ${listType === 'denylist' ? 'Denylist' : 'Allowlist'}.`
+    );
+  };
+
+  const handleToggleListEntry = async (
+    listType: 'denylist' | 'allowlist',
+    domain: string,
+    active: boolean
+  ) => {
+    if (!sessionToken || !selectedProfileId) return;
+    await toggleDomainListEntry(sessionToken, selectedProfileId, listType, domain, active);
+    await refreshCurrentProfileDetail();
+  };
+
+  const handleRemoveListEntry = async (listType: 'denylist' | 'allowlist', domain: string) => {
+    if (!sessionToken || !selectedProfileId) return;
+    await removeFromDomainList(sessionToken, selectedProfileId, listType, domain);
+    await refreshCurrentProfileDetail();
+    setFeedbackBanner(`${domain} a fost eliminat.`);
+  };
+
+  const activeProfile = profiles.find((p) => p.id === selectedProfileId);
+  const activeDeviceName =
+    analytics?.devices.find((d) => d.id === selectedDeviceId)?.name || selectedDeviceId;
+
+  return (
+    <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      {/* Strict 3-Zone Top Bar */}
+      <header className="sticky top-0 z-30 h-16 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs px-4 lg:px-6 flex items-center justify-between gap-8">
+        {/* Zone 1: Single-element Brand Wordmark */}
+        <div className="flex items-center gap-3 shrink-0">
+          {sessionToken && (
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((prev) => !prev)}
+              aria-label="Deschide meniul"
+              className="lg:hidden p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+            </button>
+          )}
+          <a
+            href="#top"
+            onClick={(e) => {
+              e.preventDefault();
+              if (sessionToken) setActiveSection('overview');
+            }}
+            className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0"
+          >
+            NextDNS Vizual
+          </a>
+        </div>
+
+        {/* Zone 2: Concise single-line navigation links */}
+        {sessionToken ? (
+          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-400">
+            {NAV_ITEMS.map((item) => {
+              const isActive = activeSection === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveSection(item.id)}
+                  className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                    isActive
+                      ? 'border-blue-600 text-slate-900 dark:text-slate-100'
+                      : 'border-transparent hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  {item.shortLabel}
+                </button>
+              );
+            })}
+          </nav>
+        ) : (
+          <div className="hidden md:block" />
+        )}
+
+        {/* Zone 3: 1 Primary Action */}
+        <div className="flex items-center gap-3 shrink-0">
+          {sessionToken ? (
+            <button
+              type="button"
+              onClick={() =>
+                void loadDataForProfile(
+                  sessionToken,
+                  selectedProfileId,
+                  timeRange,
+                  selectedDeviceId
+                )
+              }
+              disabled={loadingAnalytics}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg bg-slate-900 dark:bg-blue-600 text-white hover:bg-slate-800 dark:hover:bg-blue-700 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingAnalytics ? 'animate-spin' : ''}`} />
+              Actualizează
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setDarkMode((prev) => !prev)}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+            >
+              {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+              {darkMode ? 'Mod luminos' : 'Mod întunecat'}
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Main Content */}
+      {!sessionToken ? (
+        <main className="flex-1">
+          <TokenConnectView
+            hasServerKey={hasServerKey}
+            onConnectToken={handleConnectToken}
+            onConnectServerKey={handleConnectServerKey}
+            error={connectError}
+            connecting={connecting}
+          />
+        </main>
+      ) : (
+        <div className="flex-1 flex relative">
+          {/* Sidebar (Desktop + Mobile Overlay) */}
+          <aside
+            className={`${
+              mobileMenuOpen ? 'fixed inset-y-0 left-0 top-16 z-20 flex' : 'hidden lg:flex'
+            } w-64 shrink-0 flex-col justify-between border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4`}
+          >
+            <div className="space-y-6">
+              {/* Profile Switcher */}
+              <div>
+                <label
+                  htmlFor="profile-select"
+                  className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-2"
+                >
+                  Profil NextDNS
+                </label>
+                <select
+                  id="profile-select"
+                  value={selectedProfileId}
+                  onChange={(e) => {
+                    setSelectedProfileId(e.target.value);
+                    setSelectedDeviceId('');
+                  }}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                >
+                  {profiles.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.id})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Navigation List */}
+              <nav className="space-y-1" aria-label="Secțiuni panou">
+                {NAV_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activeSection === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveSection(item.id);
+                        setMobileMenuOpen(false);
+                      }}
+                      className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors text-left ${
+                        isActive
+                          ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
+                          : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </nav>
+            </div>
+
+            {/* Sidebar Footer Actions */}
+            <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
+              <button
+                type="button"
+                onClick={() => setDarkMode((prev) => !prev)}
+                className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              >
+                <span>{darkMode ? 'Temă luminoasă' : 'Temă întunecată'}</span>
+                {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDisconnect()}
+                className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors"
+              >
+                <span>Deconectează tokenul</span>
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
+          </aside>
+
+          {/* Main Workspace Viewport */}
+          <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 max-w-[1440px]">
+            {/* Workspace Toolbar: Breadcrumb & Time Range Controls */}
+            <div className="mb-6 flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                <span className="font-medium text-slate-900 dark:text-slate-100">
+                  {activeProfile?.name || selectedProfileId}
+                </span>
+                <span aria-hidden="true">/</span>
+                <span className="font-mono">{selectedProfileId}</span>
+                {selectedDeviceId && (
+                  <>
+                    <span aria-hidden="true">/</span>
+                    <span className="text-blue-600 dark:text-blue-400 font-medium">
+                      Dispozitiv: {activeDeviceName}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedDeviceId('')}
+                      className="text-slate-500 hover:text-slate-900 dark:hover:text-slate-200 underline ml-1"
+                    >
+                      Resetează
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {activeSection !== 'rules' && activeSection !== 'logs' && (
+                <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-800">
+                  {TIME_RANGES.map((tr) => (
+                    <button
+                      key={tr.id}
+                      type="button"
+                      onClick={() => setTimeRange(tr.id)}
+                      className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                        timeRange === tr.id
+                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      {tr.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {feedbackBanner && (
+              <div className="mb-5 rounded-lg border border-emerald-200 dark:border-emerald-900/70 bg-emerald-50 dark:bg-emerald-950/40 px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-emerald-800 dark:text-emerald-300">
+                <div className="flex items-center gap-2">
+                  <ListChecks className="w-4 h-4 shrink-0" />
+                  <span>{feedbackBanner}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setFeedbackBanner(null)}
+                  className="hover:underline shrink-0"
+                >
+                  Închide
+                </button>
+              </div>
+            )}
+
+            {dashboardError && (
+              <div
+                role="alert"
+                className="mb-5 rounded-lg border border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/40 px-4 py-3 flex items-center justify-between gap-3 text-xs text-rose-700 dark:text-rose-300"
+              >
+                <span>{dashboardError}</span>
+                <button
+                  type="button"
+                  onClick={() => setDashboardError(null)}
+                  className="hover:underline shrink-0"
+                >
+                  Închide
+                </button>
+              </div>
+            )}
+
+            {activeSection === 'overview' && (
+              <OverviewView
+                analytics={analytics}
+                timeRange={timeRange}
+                loading={loadingAnalytics}
+                onQuickAllowDomain={handleQuickAllowDomain}
+                onSelectDevice={(id) => setSelectedDeviceId(id)}
+              />
+            )}
+
+            {activeSection === 'domains' && (
+              <DomainsView
+                analytics={analytics}
+                loading={loadingAnalytics}
+                onQuickBlockDomain={handleQuickBlockDomain}
+                onQuickAllowDomain={handleQuickAllowDomain}
+              />
+            )}
+
+            {activeSection === 'devices' && (
+              <DevicesView
+                analytics={analytics}
+                loading={loadingAnalytics}
+                selectedDeviceId={selectedDeviceId}
+                onSelectDevice={(id) => setSelectedDeviceId(id)}
+              />
+            )}
+
+            {activeSection === 'logs' && (
+              <LiveLogsView
+                sessionToken={sessionToken}
+                profileId={selectedProfileId}
+                selectedDeviceId={selectedDeviceId}
+                onQuickBlockDomain={handleQuickBlockDomain}
+                onQuickAllowDomain={handleQuickAllowDomain}
+              />
+            )}
+
+            {activeSection === 'rules' && (
+              <RulesView
+                profile={profileDetail}
+                loading={loadingProfile}
+                onToggleSecurity={handleToggleSecurity}
+                onTogglePrivacy={handleTogglePrivacy}
+                onAddListDomain={handleAddListDomain}
+                onToggleListEntry={handleToggleListEntry}
+                onRemoveListEntry={handleRemoveListEntry}
+              />
+            )}
+          </main>
+        </div>
+      )}
+    </div>
+  );
+}

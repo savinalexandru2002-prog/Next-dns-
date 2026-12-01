@@ -1,0 +1,6 @@
+{
+  "name": "NextDNS Vizual",
+  "description": "Panou vizual interactiv pentru analiza traficului DNS, jurnale în timp real și controlul securității NextDNS.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
