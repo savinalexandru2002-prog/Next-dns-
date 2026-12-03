@@ -558,22 +558,30 @@ export function AiAutonomousView({
           <p className="text-xs text-rose-600 dark:text-rose-400">{cycleError}</p>
         )}
 
-        {cycleHistory.length > 0 && (
+        {cycleHistory.filter(Boolean).length > 0 && (
           <ul className="divide-y divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800 pt-2">
-            {cycleHistory.map((item, idx) => (
-              <li key={`${item.timestamp}-${idx}`} className="py-3 text-xs space-y-1">
-                <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                  <span>{new Date(item.timestamp).toLocaleTimeString('ro-RO')}</span>
-                  <span>{item.blockedDomains.length} domenii blocate automat</span>
-                </div>
-                <p className="text-slate-800 dark:text-slate-200">{item.verdict}</p>
-                {item.blockedDomains.length > 0 && (
-                  <p className="font-mono text-rose-600 dark:text-rose-400">
-                    {item.blockedDomains.map((b) => `${b.domain} (${b.reason})`).join(' · ')}
-                  </p>
-                )}
-              </li>
-            ))}
+            {cycleHistory.filter(Boolean).map((item, idx) => {
+              const ts = item?.timestamp ? new Date(item.timestamp).toLocaleTimeString('ro-RO') : '';
+              const blockedCount = item?.blockedDomains?.length ?? 0;
+              const verdict = item?.verdict || '';
+              return (
+                <li key={`${item?.timestamp || idx}-${idx}`} className="py-3 text-xs space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                    <span>{ts}</span>
+                    <span>{blockedCount} domenii blocate automat</span>
+                  </div>
+                  <p className="text-slate-800 dark:text-slate-200">{verdict}</p>
+                  {item?.blockedDomains && item.blockedDomains.length > 0 && (
+                    <p className="font-mono text-rose-600 dark:text-rose-400">
+                      {item.blockedDomains
+                        .filter(Boolean)
+                        .map((b) => `${b?.domain || 'domeniu'} (${b?.reason || 'blocat'})`)
+                        .join(' · ')}
+                    </p>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>
