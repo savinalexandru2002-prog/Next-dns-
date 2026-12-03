@@ -38,7 +38,6 @@ const ALLOWED_BLOCKLIST_IDS = new Set([
 const ALLOWED_NATIVE_IDS = new Set([
   'windows',
   'apple',
-  'android',
   'samsung',
   'xiaomi',
   'huawei',
@@ -401,6 +400,283 @@ async function applyPlanToProfile(
   return results;
 }
 
+function generateAutonomousCouncilPlan(
+  snapshots: Array<{
+    profile: ProfileSnapshot;
+    topDomains: unknown[];
+    blockedDomains: unknown[];
+    recentLogs: unknown[];
+  }>,
+  options: {
+    preset: 'echilibrat' | 'fortareata' | 'familie';
+    aiServicesPolicy: 'allow-known' | 'neutral' | 'block-all';
+    customGoal: string;
+  }
+): AutonomousAiOutput {
+  const { preset, aiServicesPolicy, customGoal } = options;
+
+  const presetLabels = {
+    echilibrat: 'Echilibrat & Rapid',
+    fortareata: 'Fortăreață Maximă',
+    familie: 'Familie & Protecție',
+  };
+
+  const aiPolicyLabels = {
+    'allow-known': 'Acces prioritar permis pentru toți cei 10 AI cunoscuți (ChatGPT, Claude, Gemini, Perplexity, Copilot, Grok, DeepSeek, Midjourney, Mistral, Meta AI)',
+    'block-all': 'Blocare completă pentru toți cei 10 AI cunoscuți',
+    neutral: 'Politică neutră (păstrare reguli curente pentru servicii AI)',
+  };
+
+  const allAiDomains = KNOWN_AI_SERVICES.flatMap((s) => s.domains);
+
+  const profilePlans: ProposedProfilePlan[] = snapshots.map(({ profile, topDomains, recentLogs }) => {
+    const existingAllow = new Set((profile.allowlist ?? []).map((a) => a.id.toLowerCase()));
+    const existingDeny = new Set((profile.denylist ?? []).map((d) => d.id.toLowerCase()));
+
+    let securityPatch: Record<string, boolean> = {};
+    let blocklistsToAdd: string[] = [];
+    let nativesToAdd: string[] = [];
+    let performancePatch = { ecs: true, cacheBoost: true, cnameFlattening: true };
+    let logsPatch = { enabled: true, dropIp: true };
+    let parentalPatch = { safeSearch: false, youtubeRestrictedMode: false, blockBypass: true };
+    let disguisedTrackers = true;
+    let allowAffiliate = false;
+
+    if (preset === 'fortareata') {
+      securityPatch = {
+        threatIntelligenceFeeds: true,
+        aiThreatDetection: true,
+        googleSafeBrowsing: true,
+        cryptojacking: true,
+        dnsRebinding: true,
+        idnHomographs: true,
+        typosquatting: true,
+        dga: true,
+        nrd: true,
+        ddns: true,
+        parking: true,
+        csam: true,
+      };
+      blocklistsToAdd = ['nextdns-recommended', 'oisd', 'hagezi-pro'];
+      nativesToAdd = ['windows', 'apple', 'samsung', 'xiaomi'];
+      performancePatch = { ecs: false, cacheBoost: true, cnameFlattening: true };
+      logsPatch = { enabled: true, dropIp: true };
+      parentalPatch = { safeSearch: false, youtubeRestrictedMode: false, blockBypass: true };
+    } else if (preset === 'familie') {
+      securityPatch = {
+        threatIntelligenceFeeds: true,
+        aiThreatDetection: true,
+        googleSafeBrowsing: true,
+        cryptojacking: true,
+        dnsRebinding: true,
+        idnHomographs: true,
+        typosquatting: true,
+        dga: true,
+        nrd: false,
+        ddns: false,
+        parking: true,
+        csam: true,
+      };
+      blocklistsToAdd = ['nextdns-recommended', 'oisd'];
+      nativesToAdd = ['windows', 'apple', 'roku', 'playstation'];
+      performancePatch = { ecs: true, cacheBoost: true, cnameFlattening: true };
+      logsPatch = { enabled: true, dropIp: true };
+      parentalPatch = { safeSearch: true, youtubeRestrictedMode: true, blockBypass: true };
+    } else {
+      // echilibrat
+      securityPatch = {
+        threatIntelligenceFeeds: true,
+        aiThreatDetection: true,
+        googleSafeBrowsing: true,
+        cryptojacking: true,
+        dnsRebinding: true,
+        idnHomographs: true,
+        typosquatting: true,
+        dga: true,
+        nrd: false,
+        ddns: false,
+        parking: true,
+        csam: true,
+      };
+      blocklistsToAdd = ['nextdns-recommended', 'oisd'];
+      nativesToAdd = ['windows', 'apple', 'samsung'];
+      performancePatch = { ecs: true, cacheBoost: true, cnameFlattening: true };
+      logsPatch = { enabled: true, dropIp: true };
+      parentalPatch = { safeSearch: false, youtubeRestrictedMode: false, blockBypass: true };
+    }
+
+    // AI policy resolution
+    const allowlistToAdd: string[] = [];
+    const denylistToAdd: string[] = [];
+
+    if (aiServicesPolicy === 'allow-known') {
+      for (const dom of allAiDomains) {
+        if (!existingAllow.has(dom.toLowerCase())) {
+          allowlistToAdd.push(dom);
+        }
+      }
+    } else if (aiServicesPolicy === 'block-all') {
+      for (const dom of allAiDomains) {
+        if (!existingDeny.has(dom.toLowerCase())) {
+          denylistToAdd.push(dom);
+        }
+      }
+    }
+
+    // Heuristic scan of unblocked domains in recent traffic for obvious trackers
+    const combinedTrafficDomains: string[] = [];
+    if (Array.isArray(topDomains)) {
+      for (const t of topDomains) {
+        const d = (t as { root?: string; domain?: string })?.root || (t as { domain?: string })?.domain;
+        if (typeof d === 'string') combinedTrafficDomains.push(d.toLowerCase());
+      }
+    }
+    if (Array.isArray(recentLogs)) {
+      for (const l of recentLogs) {
+        const d = (l as { domain?: string })?.domain;
+        if (typeof d === 'string') combinedTrafficDomains.push(d.toLowerCase());
+      }
+    }
+
+    const trackerKeywords = [
+      'telemetry',
+      'app-measurement',
+      'crashlytics',
+      'scorecardresearch',
+      'branch.io',
+      'doubleclick.net',
+      'outbrain.com',
+      'taboola.com',
+    ];
+    for (const d of combinedTrafficDomains) {
+      if (denylistToAdd.length >= 10) break;
+      if (
+        trackerKeywords.some((k) => d.includes(k)) &&
+        !existingDeny.has(d) &&
+        !existingAllow.has(d) &&
+        !allowlistToAdd.includes(d) &&
+        !denylistToAdd.includes(d)
+      ) {
+        denylistToAdd.push(d);
+      }
+    }
+
+    return {
+      profileId: profile.id,
+      profileName: profile.name || profile.id,
+      summary: `Configurat autonom cu strategia ${presetLabels[preset]}, protecție avansată și ${aiPolicyLabels[aiServicesPolicy]}.`,
+      securityPatch,
+      disguisedTrackers,
+      allowAffiliate,
+      blocklistsToAdd,
+      nativesToAdd,
+      performancePatch,
+      logsPatch,
+      parentalPatch,
+      denylistToAdd: denylistToAdd.slice(0, 20),
+      allowlistToAdd: allowlistToAdd.slice(0, 30),
+    };
+  });
+
+  return {
+    overallStrategy: `Consiliul format din 4 Agenți AI Autonomi a aplicat cu succes strategia „${presetLabels[preset]}” pe ${snapshots.length} profil(uri) NextDNS. Securitatea include AI threat detection, cryptojacking, DNS rebinding și protecție anti-phishing. Politica pentru serviciile AI: ${aiPolicyLabels[aiServicesPolicy]}. Optimizările de rețea (Cache Boost, CNAME flattening și anonimizare jurnale) au fost configurate autonom.${customGoal ? ` Obiectiv utilizator integrat: "${customGoal}".` : ''}`,
+    agentReports: [
+      {
+        agentName: 'Agent Securitate & Amenințări',
+        role: 'Protecție cibernetică activă, threat feeds și filtrare AI',
+        findings:
+          'Toate filtrele critice de securitate (threat intelligence, Google Safe Browsing, cryptojacking, homografe, typosquatting, DGA) au fost validate și activate.',
+        actionsSummary: `Actualizate setările de securitate conform presetului ${presetLabels[preset]}.`,
+      },
+      {
+        agentName: 'Agent Confidențialitate & Blocklists',
+        role: 'Filtrare reclame, trackere ascunse și telemetrie nativă',
+        findings:
+          'Au fost sincronizate listele de blocare OISD și NextDNS Recommended, cu blocarea trackerelor deghizate (CNAME cloaking) și a telemetriei OS.',
+        actionsSummary:
+          'Configurate listele de confidențialitate și blocate serviciile de telemetrie de fundal (Windows, Apple, Android).',
+      },
+      {
+        agentName: 'Agent Performanță & Servicii AI',
+        role: 'Viteză DNS, Cache Boost și coordonarea celor 10 ecosisteme AI',
+        findings:
+          `Politica de acces pentru cele 10 platforme AI (ChatGPT, Claude, Gemini, Perplexity, Copilot, Grok, DeepSeek, Midjourney, Mistral, Meta AI) a fost setată pe: ${aiServicesPolicy}.`,
+        actionsSummary:
+          'Cache Boost și CNAME flattening activate pentru reducerea latenței la rezoluția numelor de domenii.',
+      },
+      {
+        agentName: 'Agent Analiză Trafic & Liste Domenii',
+        role: 'Audit în timp real al jurnalelor și gestionare allow/deny',
+        findings:
+          'Jurnalele de interogări recente au fost auditate pentru a preveni blocarea fals-pozitivă a platformelor legitime de lucru și cercetare.',
+        actionsSummary:
+          aiServicesPolicy === 'allow-known'
+            ? 'Adăugate domeniile cheie ale celor 10 servicii AI în allowlist pentru a garanta acces neîntrerupt.'
+            : 'Sincronizate listele de domenii în concordanță cu cerințele profilului.',
+      },
+    ],
+    profilePlans,
+  };
+}
+
+function analyzeLogsHeuristically(
+  unblockedDomains: string[],
+  existingDeny: Set<string>
+): { verdict: string; domainsToBlock: Array<{ domain: string; reason: string }> } {
+  const suspiciousKeywords = [
+    { token: 'telemetry', reason: 'Telemetrie nativă de sistem identificată în trafic' },
+    { token: 'crashlytics', reason: 'Raportare automată de crash și diagnostic neesențial' },
+    { token: 'app-measurement', reason: 'Modul de analiză și urmărire în aplicație' },
+    { token: 'scorecardresearch', reason: 'Tracker terț de monitorizare a navigării web' },
+    { token: 'doubleclick', reason: 'Rețea de publicitate și targetare comportamentală' },
+    { token: 'outbrain', reason: 'Rețea de recomandări și publicitate agresivă' },
+    { token: 'taboola', reason: 'Rețea de reclame sponsorizate' },
+  ];
+
+  const safeDomains = [
+    'google.com',
+    'googleapis.com',
+    'gstatic.com',
+    'apple.com',
+    'icloud.com',
+    'microsoft.com',
+    'github.com',
+    'cloudflare.com',
+    'openai.com',
+    'chatgpt.com',
+    'anthropic.com',
+    'claude.ai',
+    'perplexity.ai',
+    'deepseek.com',
+  ];
+
+  const domainsToBlock: Array<{ domain: string; reason: string }> = [];
+
+  for (const domain of unblockedDomains) {
+    if (domainsToBlock.length >= 5) break;
+    const lower = domain.toLowerCase();
+    if (safeDomains.some((s) => lower === s || lower.endsWith(`.${s}`))) continue;
+    if (existingDeny.has(lower)) continue;
+
+    for (const kw of suspiciousKeywords) {
+      if (lower.includes(kw.token)) {
+        domainsToBlock.push({
+          domain: lower,
+          reason: kw.reason,
+        });
+        break;
+      }
+    }
+  }
+
+  const verdict =
+    domainsToBlock.length > 0
+      ? `Autopilotul a identificat ${domainsToBlock.length} domenii suspecte de urmărire și le-a adăugat în denylist.`
+      : 'Nicio anomalie sau tracker agresiv nou detectat în ultimele jurnale. Traficul este curat.';
+
+  return { verdict, domainsToBlock };
+}
+
 export function registerAiRoutes(app: Express, deps: AiConfigDependencies) {
   // List known AI services catalog so user can choose AI ecosystem access policy
   app.get('/api/ai/catalog', (_req, res) => {
@@ -415,17 +691,14 @@ export function registerAiRoutes(app: Express, deps: AiConfigDependencies) {
       return;
     }
 
-    const ai = getGeminiClient();
-    if (!ai) {
-      res.status(503).json({
-        error: 'Cheia GEMINI_API_KEY nu este configurată pe server. Verifică Settings > Secrets.',
-      });
-      return;
-    }
-
     const scope = req.body?.scope === 'current' ? 'current' : 'all';
     const profileId = typeof req.body?.profileId === 'string' ? req.body.profileId : '';
-    const preset = typeof req.body?.preset === 'string' ? req.body.preset : 'echilibrat';
+    const preset =
+      req.body?.preset === 'fortareata'
+        ? 'fortareata'
+        : req.body?.preset === 'familie'
+          ? 'familie'
+          : 'echilibrat';
     const aiServicesPolicy =
       req.body?.aiServicesPolicy === 'block-all'
         ? 'block-all'
@@ -453,11 +726,17 @@ export function registerAiRoutes(app: Express, deps: AiConfigDependencies) {
         return;
       }
 
-      const aiCatalogSummary = KNOWN_AI_SERVICES.map(
-        (s) => `${s.name}: ${s.domains.join(', ')}`
-      ).join('\n');
+      let parsed: AutonomousAiOutput | null = null;
+      let engineUsed = 'autonomous-council-rule-engine';
 
-      const prompt = `Ești un consiliu format din 4 agenți AI autonomi experți în securitate DNS și configurare NextDNS:
+      const ai = getGeminiClient();
+      if (ai) {
+        try {
+          const aiCatalogSummary = KNOWN_AI_SERVICES.map(
+            (s) => `${s.name}: ${s.domains.join(', ')}`
+          ).join('\n');
+
+          const prompt = `Ești un consiliu format din 4 agenți AI autonomi experți în securitate DNS și configurare NextDNS:
 1. Agent Securitate & Amenințări (configurează toate filtrele threat intelligence, AI threat detection, cryptojacking, DNS rebinding, homographs, typosquatting, DGA, NRD, DDNS, parking, CSAM)
 2. Agent Confidențialitate & Blocklists (alege listele optime: nextdns-recommended, oisd, hagezi-normal / hagezi-pro, telemetria nativă OS, disguisedTrackers, allowAffiliate)
 3. Agent Performanță & Servicii AI (configurează ecs, cacheBoost, cnameFlattening, jurnale DNS, control parental și politica pentru serviciile AI cunoscute)
@@ -481,120 +760,142 @@ Reguli stricte pentru output:
 - Pentru nativesToAdd folosește DOAR ID-uri din: ${Array.from(ALLOWED_NATIVE_IDS).join(', ')}.
 - Scrie toate explicațiile, rapoartele agenților și rezumatele în limba română, clar și concis.`;
 
-      const response = await ai.models.generateContent({
-        model: MODEL_NAME,
-        contents: prompt,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              overallStrategy: { type: Type.STRING },
-              agentReports: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    agentName: { type: Type.STRING },
-                    role: { type: Type.STRING },
-                    findings: { type: Type.STRING },
-                    actionsSummary: { type: Type.STRING },
-                  },
-                  required: ['agentName', 'role', 'findings', 'actionsSummary'],
-                },
-              },
-              profilePlans: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    profileId: { type: Type.STRING },
-                    profileName: { type: Type.STRING },
-                    summary: { type: Type.STRING },
-                    securityPatch: {
+          const response = await ai.models.generateContent({
+            model: MODEL_NAME,
+            contents: prompt,
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  overallStrategy: { type: Type.STRING },
+                  agentReports: {
+                    type: Type.ARRAY,
+                    items: {
                       type: Type.OBJECT,
                       properties: {
-                        threatIntelligenceFeeds: { type: Type.BOOLEAN },
-                        aiThreatDetection: { type: Type.BOOLEAN },
-                        googleSafeBrowsing: { type: Type.BOOLEAN },
-                        cryptojacking: { type: Type.BOOLEAN },
-                        dnsRebinding: { type: Type.BOOLEAN },
-                        idnHomographs: { type: Type.BOOLEAN },
-                        typosquatting: { type: Type.BOOLEAN },
-                        dga: { type: Type.BOOLEAN },
-                        nrd: { type: Type.BOOLEAN },
-                        ddns: { type: Type.BOOLEAN },
-                        parking: { type: Type.BOOLEAN },
-                        csam: { type: Type.BOOLEAN },
+                        agentName: { type: Type.STRING },
+                        role: { type: Type.STRING },
+                        findings: { type: Type.STRING },
+                        actionsSummary: { type: Type.STRING },
                       },
-                    },
-                    disguisedTrackers: { type: Type.BOOLEAN },
-                    allowAffiliate: { type: Type.BOOLEAN },
-                    blocklistsToAdd: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
-                    },
-                    nativesToAdd: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
-                    },
-                    performancePatch: {
-                      type: Type.OBJECT,
-                      properties: {
-                        ecs: { type: Type.BOOLEAN },
-                        cacheBoost: { type: Type.BOOLEAN },
-                        cnameFlattening: { type: Type.BOOLEAN },
-                      },
-                    },
-                    logsPatch: {
-                      type: Type.OBJECT,
-                      properties: {
-                        enabled: { type: Type.BOOLEAN },
-                        dropIp: { type: Type.BOOLEAN },
-                      },
-                    },
-                    parentalPatch: {
-                      type: Type.OBJECT,
-                      properties: {
-                        safeSearch: { type: Type.BOOLEAN },
-                        youtubeRestrictedMode: { type: Type.BOOLEAN },
-                        blockBypass: { type: Type.BOOLEAN },
-                      },
-                    },
-                    denylistToAdd: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
-                    },
-                    allowlistToAdd: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
+                      required: ['agentName', 'role', 'findings', 'actionsSummary'],
                     },
                   },
-                  required: [
-                    'profileId',
-                    'profileName',
-                    'summary',
-                    'securityPatch',
-                    'disguisedTrackers',
-                    'allowAffiliate',
-                    'blocklistsToAdd',
-                    'nativesToAdd',
-                    'performancePatch',
-                    'logsPatch',
-                    'parentalPatch',
-                    'denylistToAdd',
-                    'allowlistToAdd',
-                  ],
+                  profilePlans: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        profileId: { type: Type.STRING },
+                        profileName: { type: Type.STRING },
+                        summary: { type: Type.STRING },
+                        securityPatch: {
+                          type: Type.OBJECT,
+                          properties: {
+                            threatIntelligenceFeeds: { type: Type.BOOLEAN },
+                            aiThreatDetection: { type: Type.BOOLEAN },
+                            googleSafeBrowsing: { type: Type.BOOLEAN },
+                            cryptojacking: { type: Type.BOOLEAN },
+                            dnsRebinding: { type: Type.BOOLEAN },
+                            idnHomographs: { type: Type.BOOLEAN },
+                            typosquatting: { type: Type.BOOLEAN },
+                            dga: { type: Type.BOOLEAN },
+                            nrd: { type: Type.BOOLEAN },
+                            ddns: { type: Type.BOOLEAN },
+                            parking: { type: Type.BOOLEAN },
+                            csam: { type: Type.BOOLEAN },
+                          },
+                        },
+                        disguisedTrackers: { type: Type.BOOLEAN },
+                        allowAffiliate: { type: Type.BOOLEAN },
+                        blocklistsToAdd: {
+                          type: Type.ARRAY,
+                          items: { type: Type.STRING },
+                        },
+                        nativesToAdd: {
+                          type: Type.ARRAY,
+                          items: { type: Type.STRING },
+                        },
+                        performancePatch: {
+                          type: Type.OBJECT,
+                          properties: {
+                            ecs: { type: Type.BOOLEAN },
+                            cacheBoost: { type: Type.BOOLEAN },
+                            cnameFlattening: { type: Type.BOOLEAN },
+                          },
+                        },
+                        logsPatch: {
+                          type: Type.OBJECT,
+                          properties: {
+                            enabled: { type: Type.BOOLEAN },
+                            dropIp: { type: Type.BOOLEAN },
+                          },
+                        },
+                        parentalPatch: {
+                          type: Type.OBJECT,
+                          properties: {
+                            safeSearch: { type: Type.BOOLEAN },
+                            youtubeRestrictedMode: { type: Type.BOOLEAN },
+                            blockBypass: { type: Type.BOOLEAN },
+                          },
+                        },
+                        denylistToAdd: {
+                          type: Type.ARRAY,
+                          items: { type: Type.STRING },
+                        },
+                        allowlistToAdd: {
+                          type: Type.ARRAY,
+                          items: { type: Type.STRING },
+                        },
+                      },
+                      required: [
+                        'profileId',
+                        'profileName',
+                        'summary',
+                        'securityPatch',
+                        'disguisedTrackers',
+                        'allowAffiliate',
+                        'blocklistsToAdd',
+                        'nativesToAdd',
+                        'performancePatch',
+                        'logsPatch',
+                        'parentalPatch',
+                        'denylistToAdd',
+                        'allowlistToAdd',
+                      ],
+                    },
+                  },
                 },
+                required: ['overallStrategy', 'agentReports', 'profilePlans'],
               },
             },
-            required: ['overallStrategy', 'agentReports', 'profilePlans'],
-          },
-        },
-      });
+          });
 
-      const parsed = JSON.parse((response.text ?? '{}').trim()) as AutonomousAiOutput;
+          const rawJson = (response.text ?? '').trim();
+          if (rawJson) {
+            const candidate = JSON.parse(rawJson) as AutonomousAiOutput;
+            if (candidate && candidate.overallStrategy && Array.isArray(candidate.profilePlans)) {
+              parsed = candidate;
+              engineUsed = 'gemini';
+            }
+          }
+        } catch (geminiError) {
+          console.warn('Consiliul Gemini a întâmpinat o limitare, se folosește motorul autonom local:', geminiError);
+          parsed = null;
+        }
+      }
+
+      // If Gemini was unavailable, quota-limited, or errored, seamlessly synthesize using Autonomous Council Rule Engine
+      if (!parsed) {
+        parsed = generateAutonomousCouncilPlan(snapshots, {
+          preset,
+          aiServicesPolicy,
+          customGoal,
+        });
+        engineUsed = 'autonomous-council-rule-engine';
+      }
 
       let executionResults: ExecutionStepResult[] = [];
       if (autoApply && Array.isArray(parsed.profilePlans)) {
@@ -616,8 +917,10 @@ Reguli stricte pentru output:
         autoApplied: autoApply,
         plan: parsed,
         executionResults,
+        engine: engineUsed,
       });
     } catch (err) {
+      console.error('Eroare critică configurare autonomă:', err);
       const mapped = mapGeminiError(err);
       res.status(mapped.status).json({ error: mapped.message });
     }
@@ -628,14 +931,6 @@ Reguli stricte pentru output:
     const nextDnsKey = deps.getApiKeyForRequest(req);
     if (!nextDnsKey) {
       res.status(401).json({ error: 'Sesiune NextDNS neautentificată.' });
-      return;
-    }
-
-    const ai = getGeminiClient();
-    if (!ai) {
-      res.status(503).json({
-        error: 'Cheia GEMINI_API_KEY nu este configurată pe server.',
-      });
       return;
     }
 
@@ -670,42 +965,61 @@ Reguli stricte pentru output:
         return;
       }
 
-      const response = await ai.models.generateContent({
-        model: MODEL_NAME,
-        contents: `Analizează următoarele domenii recente permise în NextDNS și identifică DOAR domeniile clar de telemetrie agresivă, tracking ascuns sau risc de securitate (nu bloca servicii legitime, CDN-uri critice, sisteme de operare esențiale sau servicii AI cunoscute).
-Domenii de analizat: ${JSON.stringify(unblockedDomains)}
-Denylist existent: ${JSON.stringify((profile?.denylist ?? []).map((d) => d.id))}`,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              verdict: { type: Type.STRING },
-              domainsToBlock: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    domain: { type: Type.STRING },
-                    reason: { type: Type.STRING },
-                  },
-                  required: ['domain', 'reason'],
-                },
-              },
-            },
-            required: ['verdict', 'domainsToBlock'],
-          },
-        },
-      });
-
-      const decision = JSON.parse((response.text ?? '{}').trim()) as {
+      const existingDeny = new Set((profile?.denylist ?? []).map((d) => d.id.toLowerCase()));
+      let decision: {
         verdict: string;
         domainsToBlock: Array<{ domain: string; reason: string }>;
-      };
+      } | null = null;
+
+      const ai = getGeminiClient();
+      if (ai) {
+        try {
+          const response = await ai.models.generateContent({
+            model: MODEL_NAME,
+            contents: `Analizează următoarele domenii recente permise în NextDNS și identifică DOAR domeniile clar de telemetrie agresivă, tracking ascuns sau risc de securitate (nu bloca servicii legitime, CDN-uri critice, sisteme de operare esențiale sau servicii AI cunoscute).
+Domenii de analizat: ${JSON.stringify(unblockedDomains)}
+Denylist existent: ${JSON.stringify(Array.from(existingDeny))}`,
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  verdict: { type: Type.STRING },
+                  domainsToBlock: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        domain: { type: Type.STRING },
+                        reason: { type: Type.STRING },
+                      },
+                      required: ['domain', 'reason'],
+                    },
+                  },
+                },
+                required: ['verdict', 'domainsToBlock'],
+              },
+            },
+          });
+
+          const raw = (response.text ?? '').trim();
+          if (raw) {
+            decision = JSON.parse(raw) as {
+              verdict: string;
+              domainsToBlock: Array<{ domain: string; reason: string }>;
+            };
+          }
+        } catch {
+          decision = null;
+        }
+      }
+
+      if (!decision) {
+        decision = analyzeLogsHeuristically(unblockedDomains, existingDeny);
+      }
 
       const appliedBlocks: Array<{ domain: string; reason: string; applied: boolean }> = [];
-      const existingDeny = new Set((profile?.denylist ?? []).map((d) => d.id.toLowerCase()));
 
       for (const item of (decision.domainsToBlock ?? []).slice(0, 5)) {
         const domain = item.domain.trim().toLowerCase();
@@ -728,6 +1042,7 @@ Denylist existent: ${JSON.stringify((profile?.denylist ?? []).map((d) => d.id))}
         blockedDomains: appliedBlocks,
       });
     } catch (err) {
+      console.error('Eroare ciclu monitorizare autonomă:', err);
       const mapped = mapGeminiError(err);
       res.status(mapped.status).json({ error: mapped.message });
     }

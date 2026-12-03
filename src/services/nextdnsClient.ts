@@ -100,6 +100,16 @@ export function disconnectSession(sessionToken: string): Promise<void> {
   });
 }
 
+export async function fetchProfiles(
+  sessionToken: string
+): Promise<NextDnsProfileSummary[]> {
+  const res = await requestJson<{ data?: NextDnsProfileSummary[] }>(
+    '/api/nextdns/profiles',
+    sessionToken
+  );
+  return res.data ?? [];
+}
+
 export async function fetchProfileDetail(
   sessionToken: string,
   profileId: string

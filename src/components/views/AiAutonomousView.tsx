@@ -29,6 +29,8 @@ interface AiAutonomousViewProps {
   sessionToken: string;
   profiles: NextDnsProfileSummary[];
   selectedProfileId: string;
+  onSelectProfile?: (profileId: string) => void;
+  onRefreshProfiles?: () => Promise<void>;
   onAccountUpdated: () => Promise<void>;
 }
 
@@ -57,10 +59,13 @@ export function AiAutonomousView({
   sessionToken,
   profiles,
   selectedProfileId,
+  onSelectProfile,
+  onRefreshProfiles,
   onAccountUpdated,
 }: AiAutonomousViewProps) {
   const [catalog, setCatalog] = useState<KnownAiService[]>([]);
   const [scope, setScope] = useState<'all' | 'current'>('all');
+  const [targetProfileId, setTargetProfileId] = useState<string>(selectedProfileId);
   const [preset, setPreset] = useState<'echilibrat' | 'fortareata' | 'familie'>('echilibrat');
   const [aiPolicy, setAiPolicy] = useState<'allow-known' | 'neutral' | 'block-all'>('allow-known');
   const [customGoal, setCustomGoal] = useState('');
@@ -68,7 +73,15 @@ export function AiAutonomousView({
 
   const [runningSetup, setRunningSetup] = useState(false);
   const [setupError, setSetupError] = useState<string | null>(null);
+  const [setupSuccessNotice, setSetupSuccessNotice] = useState<string | null>(null);
   const [setupResult, setSetupResult] = useState<AiAutonomousSetupResponse | null>(null);
+
+  // Keep targetProfileId in sync with parent when it changes
+  useEffect(() => {
+    if (selectedProfileId) {
+      setTargetProfileId(selectedProfileId);
+    }
+  }, [selectedProfileId]);
 
   // Continuous Autonomous Monitor Loop
   const [autopilotIntervalMin, setAutopilotIntervalMin] = useState<number>(0);
@@ -88,6 +101,7 @@ export function AiAutonomousView({
 
   const [presetTitle, setPresetTitle] = useState('');
   const [savingPreset, setSavingPreset] = useState(false);
+  const [refreshingProfilesLocal, setRefreshingProfilesLocal] = useState(false);
 
   useEffect(() => {
     fetchAiCatalog()
@@ -95,34 +109,62 @@ export function AiAutonomousView({
       .catch(() => setCatalog([]));
   }, []);
 
+  const handleRefreshProfilesClick = async () => {
+    if (refreshingProfilesLocal) return;
+    setRefreshingProfilesLocal(true);
+    try {
+      if (onRefreshProfiles) {
+        await onRefreshProfiles();
+      }
+    } finally {
+      setRefreshingProfilesLocal(false);
+    }
+  };
+
   const executeSetup = async () => {
     if (runningSetup) return;
     setRunningSetup(true);
     setSetupError(null);
+    setSetupSuccessNotice(null);
+
+    const effectiveProfileId = targetProfileId || selectedProfileId;
+
     try {
       const res = await runAutonomousSetup(sessionToken, {
         scope,
-        profileId: selectedProfileId,
+        profileId: effectiveProfileId,
         preset,
         aiServicesPolicy: aiPolicy,
         customGoal: customGoal.trim(),
         autoApply,
       });
-      setSetupResult(res);
-      if (res.autoApplied) {
-        await onAccountUpdated();
-      }
-      if (user) {
-        const activeProfileName =
-          profiles.find((p) => p.id === selectedProfileId)?.name || selectedProfileId;
-        await persistAiRun({
-          profileId: selectedProfileId,
-          profileName: activeProfileName,
-          preset,
-          aiPolicy,
-          overallStrategy: res.plan.overallStrategy,
-          appliedCount: res.executionResults.filter((r) => r.applied).length,
-        });
+
+      if (res && res.plan) {
+        setSetupResult(res);
+        if (res.autoApplied) {
+          await onAccountUpdated();
+          const count = res.executionResults?.filter((r) => r?.applied).length ?? 0;
+          setSetupSuccessNotice(
+            `Consiliul AI a configurat cu succes contul! ${count} acțiuni aplicate direct în NextDNS.`
+          );
+        } else {
+          setSetupSuccessNotice('Planul autonom a fost generat în mod previzualizare.');
+        }
+
+        if (user && res.plan?.overallStrategy) {
+          const activeProfileName =
+            profiles.find((p) => p.id === effectiveProfileId)?.name || effectiveProfileId;
+          await persistAiRun({
+            profileId: effectiveProfileId,
+            profileName: activeProfileName,
+            preset,
+            aiPolicy,
+            overallStrategy: res.plan.overallStrategy,
+            appliedCount: res.executionResults?.filter((r) => r?.applied).length ?? 0,
+          });
+        }
+      } else {
+        throw new Error('Răspunsul consiliului AI a fost incomplet.');
       }
     } catch (err) {
       setSetupError(
@@ -181,9 +223,9 @@ export function AiAutonomousView({
   }, [autopilotIntervalMin, selectedProfileId, sessionToken]);
 
   const appliedSuccessCount =
-    setupResult?.executionResults.filter((r) => r.applied).length ?? 0;
+    setupResult?.executionResults?.filter((r) => r?.applied).length ?? 0;
   const appliedFailCount =
-    setupResult?.executionResults.filter((r) => !r.applied).length ?? 0;
+    setupResult?.executionResults?.filter((r) => r && !r.applied).length ?? 0;
 
   return (
     <div className="space-y-6">
@@ -197,15 +239,49 @@ export function AiAutonomousView({
         </p>
       </div>
 
+      {setupSuccessNotice && (
+        <div
+          role="status"
+          className="rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 p-4 text-xs text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-3 shadow-xs"
+        >
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span className="font-medium">{setupSuccessNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSetupSuccessNotice(null)}
+            className="text-emerald-600 dark:text-emerald-400 hover:text-emerald-900 dark:hover:text-emerald-100 text-xs font-semibold"
+          >
+            Închide
+          </button>
+        </div>
+      )}
+
       {/* Main Orchestrator Card */}
       <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-6">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Scope & Preset */}
           <div className="lg:col-span-7 space-y-5">
             <div>
-              <p className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
-                1. Acoperire în cont
-              </p>
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  1. Acoperire în cont
+                </p>
+                {onRefreshProfiles && (
+                  <button
+                    type="button"
+                    onClick={() => void handleRefreshProfilesClick()}
+                    disabled={refreshingProfilesLocal}
+                    className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
+                    title="Verifică profilurile noi din contul NextDNS"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${refreshingProfilesLocal ? 'animate-spin' : ''}`} />
+                    <span>Reîncarcă profiluri</span>
+                  </button>
+                )}
+              </div>
+
               <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
                 <button
                   type="button"
@@ -227,9 +303,32 @@ export function AiAutonomousView({
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                   }`}
                 >
-                  Doar profilul activ ({selectedProfileId})
+                  Un singur profil
                 </button>
               </div>
+
+              {scope === 'current' && (
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <label htmlFor="ai-target-profile" className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    Profil selectat:
+                  </label>
+                  <select
+                    id="ai-target-profile"
+                    value={targetProfileId}
+                    onChange={(e) => {
+                      setTargetProfileId(e.target.value);
+                      onSelectProfile?.(e.target.value);
+                    }}
+                    className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-1.5 text-xs font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  >
+                    {profiles.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.id})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
 
             <div>
@@ -283,11 +382,16 @@ export function AiAutonomousView({
           {/* Known AI Services Policy + Auto-apply */}
           <div className="lg:col-span-5 flex flex-col justify-between rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-4">
             <div>
-              <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                Politică pentru toți AI-ii cunoscuți
-              </p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  Politică pentru toți cei 10 AI cunoscuți
+                </p>
+                <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300">
+                  10 AI
+                </span>
+              </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                Gestionează automat accesul către platformele AI populare în listele NextDNS.
+                Gestionează automat accesul și listele pentru ChatGPT, Claude, Gemini, Perplexity, Copilot, Grok, DeepSeek, Midjourney, Mistral și Meta AI.
               </p>
 
               <div className="mt-3 flex flex-wrap gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-800">
@@ -313,14 +417,34 @@ export function AiAutonomousView({
                 ))}
               </div>
 
-              {catalog.length > 0 && (
-                <p className="mt-3 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-                  Ecosisteme acoperite:{' '}
-                  <span className="text-slate-700 dark:text-slate-300">
-                    {catalog.map((s) => s.name).join(' · ')}
+              {/* 10 AI Badges */}
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                {[
+                  'ChatGPT',
+                  'Claude',
+                  'Gemini',
+                  'Perplexity',
+                  'Copilot',
+                  'Grok',
+                  'DeepSeek',
+                  'Midjourney',
+                  'Mistral',
+                  'Meta AI',
+                ].map((name) => (
+                  <span
+                    key={name}
+                    className={`text-[10px] font-mono px-2 py-0.5 rounded border transition-colors ${
+                      aiPolicy === 'allow-known'
+                        ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                        : aiPolicy === 'block-all'
+                          ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                          : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    {name}
                   </span>
-                </p>
-              )}
+                ))}
+              </div>
             </div>
 
             <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4">
