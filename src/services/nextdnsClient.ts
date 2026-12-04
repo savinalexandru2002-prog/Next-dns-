@@ -20,6 +20,8 @@ import type {
   StatusMetric,
   StatusSeriesItem,
   StatusSeriesMeta,
+  TermuxAllowlistResponse,
+  TermuxTunnelStatusResponse,
   TimeRangeOption,
 } from '../types/nextdns';
 
@@ -461,6 +463,7 @@ export async function runAutonomousSetup(
     aiServicesPolicy: 'allow-known' | 'neutral' | 'block-all';
     customGoal: string;
     autoApply: boolean;
+    termuxTunnelUrl?: string;
   }
 ): Promise<AiAutonomousSetupResponse> {
   return requestJson<AiAutonomousSetupResponse>('/api/ai/autonomous-setup', sessionToken, {
@@ -476,6 +479,29 @@ export async function runAutonomousCycle(
   return requestJson<AiAutonomousCycleResponse>('/api/ai/autonomous-cycle', sessionToken, {
     method: 'POST',
     body: JSON.stringify({ profileId }),
+  });
+}
+
+export async function checkTermuxTunnelStatus(
+  url: string
+): Promise<TermuxTunnelStatusResponse> {
+  return requestJson<TermuxTunnelStatusResponse>(
+    `/api/termux/status?url=${encodeURIComponent(url)}`,
+    null
+  );
+}
+
+export async function allowTermuxTunnelInNextDns(
+  sessionToken: string,
+  payload: {
+    url: string;
+    scope: 'all' | 'current';
+    profileId: string;
+  }
+): Promise<TermuxAllowlistResponse> {
+  return requestJson<TermuxAllowlistResponse>('/api/termux/allowlist', sessionToken, {
+    method: 'POST',
+    body: JSON.stringify(payload),
   });
 }
 

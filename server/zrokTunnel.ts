@@ -173,7 +173,244 @@ function parseTunnelOutputLine(line: string): { url?: string; token?: string } {
   return {};
 }
 
-async function stopActiveProcessInternal(): Promise<void> {
+const ZROK_API_BASES: Record<ZrokControllerKey, string> = {
+  v1: 'https://api-v1.zrok.io/api/v1',
+  v2: 'https://api-v2.zrok.io/api/v2',
+  legacy: 'https://api.zrok.io/api/v1',
+};
+
+export interface ZrokCleanupResult {
+  keptShares: Array<{ envZId: string; shareToken: string; endpoint?: string; description?: string }>;
+  removedShares: Array<{
+    envZId: string;
+    shareToken: string;
+    endpoint?: string;
+    reason: string;
+    success: boolean;
+  }>;
+  disabledEnvironments: Array<{ zId: string; description?: string; success: boolean }>;
+}
+
+async function zrokApiCall(
+  apiToken: string,
+  controller: ZrokControllerKey,
+  upstreamPath: string,
+  options: { method?: string; body?: unknown } = {}
+): Promise<{ status: number; data: unknown }> {
+  const url = `${ZROK_API_BASES[controller]}${upstreamPath}`;
+  const headers: Record<string, string> = {
+    'X-TOKEN': apiToken,
+    Accept: 'application/zrok.v1+json, application/json',
+  };
+  let bodyStr: string | undefined;
+  if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/zrok.v1+json';
+    bodyStr = JSON.stringify(options.body);
+  }
+  const response = await fetch(url, {
+    method: options.method ?? 'GET',
+    headers,
+    body: bodyStr,
+    signal: AbortSignal.timeout(10000),
+  });
+  if (response.status === 204) {
+    return { status: 204, data: null };
+  }
+  const text = await response.text();
+  let parsed: unknown = null;
+  if (text.length > 0) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = { message: text.slice(0, 300) };
+    }
+  }
+  return { status: response.status, data: parsed };
+}
+
+function readLocalEnvIdentity(controller: ZrokControllerKey, apiToken: string): string | null {
+  try {
+    const tokenHash = crypto.createHash('sha256').update(apiToken).digest('hex').slice(0, 12);
+    const envJsonPath = path.join(ZROK_RUNTIME_DIR, `${controller}-${tokenHash}`, '.zrok', 'environment.json');
+    if (!fs.existsSync(envJsonPath)) return null;
+    const raw = JSON.parse(fs.readFileSync(envJsonPath, 'utf8')) as { ziti_identity?: string };
+    return typeof raw?.ziti_identity === 'string' && raw.ziti_identity.trim()
+      ? raw.ziti_identity.trim()
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+async function isEndpointReachable(endpoint?: string): Promise<boolean> {
+  if (!endpoint) return false;
+  try {
+    const full = endpoint.startsWith('http') ? endpoint : `https://${endpoint}`;
+    const res = await fetch(full, {
+      method: 'GET',
+      signal: AbortSignal.timeout(3500),
+    });
+    return res.status < 500;
+  } catch {
+    return false;
+  }
+}
+
+let cleanupLock: Promise<ZrokCleanupResult> | null = null;
+
+export async function cleanupZrokSharesAndEnvs(options: {
+  apiToken: string;
+  controller: ZrokControllerKey;
+  mode?: 'app-and-dead' | 'strict-one';
+  keepShareToken?: string | null;
+}): Promise<ZrokCleanupResult> {
+  if (cleanupLock) {
+    await cleanupLock.catch(() => undefined);
+  }
+  const task = cleanupZrokSharesAndEnvsInternal(options);
+  cleanupLock = task;
+  try {
+    return await task;
+  } finally {
+    if (cleanupLock === task) {
+      cleanupLock = null;
+    }
+  }
+}
+
+async function cleanupZrokSharesAndEnvsInternal(options: {
+  apiToken: string;
+  controller: ZrokControllerKey;
+  mode?: 'app-and-dead' | 'strict-one';
+  keepShareToken?: string | null;
+}): Promise<ZrokCleanupResult> {
+  const mode = options.mode === 'strict-one' ? 'strict-one' : 'app-and-dead';
+  const ovRes = await zrokApiCall(options.apiToken, options.controller, '/overview');
+  if (ovRes.status >= 400 || !ovRes.data) {
+    throw new Error(`Nu am putut prelua starea Zrok pentru curățare (HTTP ${ovRes.status}).`);
+  }
+
+  const overview = ovRes.data as {
+    environments?: Array<{
+      environment: { zId: string; description?: string; host?: string };
+      shares?: Array<{
+        shareToken?: string;
+        token?: string;
+        frontendEndpoint?: string;
+        reserved?: boolean;
+        updatedAt?: number;
+      }>;
+    }>;
+  };
+
+  const envs = overview.environments ?? [];
+  const localEnvId = readLocalEnvIdentity(options.controller, options.apiToken);
+  let activeToken = options.keepShareToken ?? state.shareToken ?? null;
+
+  // If no running local tunnel token is known in strict-one mode, keep the newest reachable share if any
+  if (mode === 'strict-one' && !activeToken) {
+    const candidates: Array<{ token: string; updatedAt: number; endpoint?: string }> = [];
+    for (const envItem of envs) {
+      for (const s of envItem.shares ?? []) {
+        const tok = s.shareToken || s.token;
+        if (tok) {
+          candidates.push({ token: tok, updatedAt: s.updatedAt ?? 0, endpoint: s.frontendEndpoint });
+        }
+      }
+    }
+    candidates.sort((a, b) => b.updatedAt - a.updatedAt);
+    for (const c of candidates) {
+      if (await isEndpointReachable(c.endpoint)) {
+        activeToken = c.token;
+        break;
+      }
+    }
+    if (!activeToken && candidates[0]) {
+      activeToken = candidates[0].token;
+    }
+  }
+
+  const keptShares: ZrokCleanupResult['keptShares'] = [];
+  const removedShares: ZrokCleanupResult['removedShares'] = [];
+  const disabledEnvironments: ZrokCleanupResult['disabledEnvironments'] = [];
+
+  for (const envItem of envs) {
+    const env = envItem.environment;
+    const isThisAppEnv = Boolean(env.description?.startsWith('NextDNS-Vizual'));
+    const shares = envItem.shares ?? [];
+    let remainingInEnv = 0;
+
+    for (const s of shares) {
+      const shareToken = s.shareToken || s.token || '';
+      if (!shareToken) continue;
+
+      let shouldRemove = false;
+      let reason = '';
+
+      if (shareToken === activeToken) {
+        shouldRemove = false;
+      } else if (mode === 'strict-one') {
+        shouldRemove = true;
+        reason = 'Închis pentru a păstra un singur tunel activ în cont';
+      } else if (isThisAppEnv) {
+        shouldRemove = true;
+        reason = 'Tunel duplicat/vechi NextDNS-Vizual';
+      } else if (!s.reserved) {
+        const alive = await isEndpointReachable(s.frontendEndpoint);
+        if (!alive) {
+          shouldRemove = true;
+          reason = 'Tunel orfan inactiv (502/offline)';
+        }
+      }
+
+      if (shouldRemove) {
+        const delRes = await zrokApiCall(options.apiToken, options.controller, '/unshare', {
+          method: 'DELETE',
+          body: { envZId: env.zId, shareToken },
+        }).catch(() => ({ status: 500, data: null }));
+        const ok = delRes.status === 200 || delRes.status === 204 || delRes.status === 404;
+        removedShares.push({
+          envZId: env.zId,
+          shareToken,
+          endpoint: s.frontendEndpoint,
+          reason,
+          success: ok,
+        });
+        if (!ok) remainingInEnv += 1;
+      } else {
+        remainingInEnv += 1;
+        keptShares.push({
+          envZId: env.zId,
+          shareToken,
+          endpoint: s.frontendEndpoint,
+          description: env.description,
+        });
+      }
+    }
+
+    // Disable empty stale environments (especially old NextDNS-Vizual containers)
+    if (remainingInEnv === 0 && env.zId !== localEnvId && (isThisAppEnv || mode === 'strict-one')) {
+      const disRes = await zrokApiCall(options.apiToken, options.controller, '/disable', {
+        method: 'POST',
+        body: { identity: env.zId },
+      }).catch(() => ({ status: 500, data: null }));
+      disabledEnvironments.push({
+        zId: env.zId,
+        description: env.description,
+        success: disRes.status === 200 || disRes.status === 204 || disRes.status === 404,
+      });
+    }
+  }
+
+  return { keptShares, removedShares, disabledEnvironments };
+}
+
+async function stopActiveProcessInternal(cleanupInfo?: {
+  apiToken: string;
+  controller: ZrokControllerKey;
+}): Promise<void> {
+  const prevShareToken = state.shareToken;
+  const prevController = cleanupInfo?.controller ?? state.controller;
   const proc = activeProcess;
   activeProcess = null;
   activeTokenHash = null;
@@ -215,6 +452,16 @@ async function stopActiveProcessInternal(): Promise<void> {
       done();
     }
   });
+
+  if (cleanupInfo?.apiToken && prevController && prevShareToken) {
+    const localEnvId = readLocalEnvIdentity(prevController, cleanupInfo.apiToken);
+    if (localEnvId) {
+      await zrokApiCall(cleanupInfo.apiToken, prevController, '/unshare', {
+        method: 'DELETE',
+        body: { envZId: localEnvId, shareToken: prevShareToken },
+      }).catch(() => undefined);
+    }
+  }
 
   state.status = 'idle';
   state.publicUrl = null;
@@ -349,7 +596,10 @@ export async function startAppTunnel(options: {
       return getSafeState();
     }
 
-    await stopActiveProcessInternal();
+    await stopActiveProcessInternal({
+      apiToken: options.apiToken,
+      controller: options.controller,
+    });
 
     state.status = 'starting';
     state.shareMode = shareMode;
@@ -373,8 +623,9 @@ export async function startAppTunnel(options: {
 
     await ensureEnabledEnvironment(binPath, options.apiToken, options.controller, envHome, false);
 
+    let tunnelState: ZrokAppTunnelState;
     try {
-      return await spawnShare(
+      tunnelState = await spawnShare(
         binPath,
         options.apiToken,
         options.controller,
@@ -388,7 +639,7 @@ export async function startAppTunnel(options: {
       if (/unauthorized|not found|invalid|enable|environment/i.test(message)) {
         pushLog('Reîncerc activarea mediului Zrok...', options.apiToken);
         await ensureEnabledEnvironment(binPath, options.apiToken, options.controller, envHome, true);
-        return await spawnShare(
+        tunnelState = await spawnShare(
           binPath,
           options.apiToken,
           options.controller,
@@ -396,9 +647,31 @@ export async function startAppTunnel(options: {
           options.port,
           shareMode
         );
+      } else {
+        throw err;
       }
-      throw err;
     }
+
+    // Automatically remove older duplicate/dead shares so only 1 NextDNS-Vizual tunnel remains open
+    if (tunnelState.shareToken) {
+      try {
+        const cleanRes = await cleanupZrokSharesAndEnvs({
+          apiToken: options.apiToken,
+          controller: options.controller,
+          mode: 'app-and-dead',
+          keepShareToken: tunnelState.shareToken,
+        });
+        if (cleanRes.removedShares.length > 0 || cleanRes.disabledEnvironments.length > 0) {
+          pushLog(
+            `Curățenie automată Zrok: ${cleanRes.removedShares.length} tuneluri vechi închise, ${cleanRes.disabledEnvironments.length} medii inactive dezactivate.`
+          );
+        }
+      } catch {
+        // Non-fatal if cleanup call has a transient error
+      }
+    }
+
+    return getSafeState();
   };
 
   const next = operationLock.then(run, run);
@@ -406,9 +679,12 @@ export async function startAppTunnel(options: {
   return next;
 }
 
-export async function stopAppTunnel(): Promise<ZrokAppTunnelState> {
+export async function stopAppTunnel(cleanupInfo?: {
+  apiToken: string;
+  controller: ZrokControllerKey;
+}): Promise<ZrokAppTunnelState> {
   const run = async () => {
-    await stopActiveProcessInternal();
+    await stopActiveProcessInternal(cleanupInfo);
     return getSafeState();
   };
   const next = operationLock.then(run, run);

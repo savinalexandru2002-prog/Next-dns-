@@ -1,11 +1,13 @@
 import crypto from 'node:crypto';
 import type { Express, Request, Response } from 'express';
 import {
+  cleanupZrokSharesAndEnvs,
   getAppTunnelStatus,
   registerZrokTunnelShutdown,
   startAppTunnel,
   stopAppTunnel,
 } from './zrokTunnel.ts';
+import type { ZrokCleanupResult } from './zrokTunnel.ts';
 
 const ZROK_CONTROLLERS = {
   v1: 'https://api-v1.zrok.io/api/v1',
@@ -411,13 +413,57 @@ export function registerZrokRoutes(app: Express, appPort = Number(process.env.PO
       return;
     }
     try {
-      const updated = await stopAppTunnel();
+      const updated = await stopAppTunnel({
+        apiToken: session.apiToken,
+        controller: session.controller,
+      });
       res.json(updated);
     } catch (err) {
       res.status(502).json({
         error: err instanceof Error ? err.message : 'Nu am putut opri tunelul Zrok.',
       });
     }
+  });
+
+  app.post('/api/zrok/cleanup', async (req: Request, res: Response) => {
+    const session = resolveZrokSession(req);
+    if (!session) {
+      res.status(401).json({ error: 'Sesiune Zrok neautentificată.' });
+      return;
+    }
+    const mode = req.body?.mode === 'strict-one' ? 'strict-one' : 'app-and-dead';
+    try {
+      const result = await cleanupZrokSharesAndEnvs({
+        apiToken: session.apiToken,
+        controller: session.controller,
+        mode,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Curățarea tunelurilor Zrok a eșuat.',
+      });
+    }
+  });
+}
+
+export async function cleanupZrokViaServerEnv(
+  mode: 'app-and-dead' | 'strict-one' = 'app-and-dead'
+): Promise<ZrokCleanupResult | null> {
+  const envToken = normalizeZrokToken(process.env.ZROK_API_TOKEN);
+  if (!envToken) return null;
+  const activeState = getAppTunnelStatus();
+  let controller = activeState.controller;
+  if (!controller) {
+    const detected = await validateAndDetectController(envToken, 'auto');
+    if ('error' in detected) return null;
+    controller = detected.controller;
+  }
+  return cleanupZrokSharesAndEnvs({
+    apiToken: envToken,
+    controller,
+    mode,
+    keepShareToken: activeState.shareToken,
   });
 }
 

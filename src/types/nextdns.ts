@@ -246,3 +246,45 @@ export interface AiAutonomousCycleResponse {
   verdict: string;
   blockedDomains: Array<{ domain: string; reason: string; applied: boolean }>;
 }
+
+export interface TermuxTunnelStatusResponse {
+  online: boolean;
+  httpStatus: number;
+  statusText?: string;
+  latencyMs?: number;
+  url: string;
+  host?: string;
+  error?: string;
+}
+
+export interface TermuxAllowlistResponse {
+  domains: string[];
+  targetsCount: number;
+  results: Array<{
+    profileId: string;
+    profileName: string;
+    domain: string;
+    success: boolean;
+  }>;
+}
+
+export interface ZrokCleanupResult {
+  keptShares: Array<{
+    envZId: string;
+    shareToken: string;
+    endpoint?: string;
+    description?: string;
+  }>;
+  removedShares: Array<{
+    envZId: string;
+    shareToken: string;
+    endpoint?: string;
+    reason: string;
+    success: boolean;
+  }>;
+  disabledEnvironments: Array<{
+    zId: string;
+    description?: string;
+    success: boolean;
+  }>;
+}

@@ -5,14 +5,19 @@ import {
   Bot,
   CheckCircle2,
   Cpu,
+  ExternalLink,
+  Globe,
   Play,
   RefreshCw,
   ShieldCheck,
   Sliders,
   Square,
+  Terminal,
   Trash2,
 } from 'lucide-react';
 import {
+  allowTermuxTunnelInNextDns,
+  checkTermuxTunnelStatus,
   fetchAiCatalog,
   runAutonomousCycle,
   runAutonomousSetup,
@@ -23,6 +28,7 @@ import type {
   AiAutonomousSetupResponse,
   KnownAiService,
   NextDnsProfileSummary,
+  TermuxTunnelStatusResponse,
 } from '../../types/nextdns';
 
 interface AiAutonomousViewProps {
@@ -103,6 +109,74 @@ export function AiAutonomousView({
   const [savingPreset, setSavingPreset] = useState(false);
   const [refreshingProfilesLocal, setRefreshingProfilesLocal] = useState(false);
 
+  // Termux Cloudflare Tunnel quick-access & SSL repair
+  const [termuxUrl, setTermuxUrl] = useState<string>(() => {
+    try {
+      return (
+        localStorage.getItem('nextdns_termux_url') ||
+        'https://bizarre-rotation-batteries-presenting.trycloudflare.com'
+      );
+    } catch {
+      return 'https://bizarre-rotation-batteries-presenting.trycloudflare.com';
+    }
+  });
+  const [termuxStatus, setTermuxStatus] = useState<TermuxTunnelStatusResponse | null>(null);
+  const [checkingTermux, setCheckingTermux] = useState(false);
+  const [authorizingTermux, setAuthorizingTermux] = useState(false);
+  const [termuxMessage, setTermuxMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('nextdns_termux_url', termuxUrl);
+    } catch {
+      // ignore
+    }
+  }, [termuxUrl]);
+
+  const handleCheckTermux = async (overrideUrl?: string) => {
+    const target = (overrideUrl ?? termuxUrl).trim();
+    if (!target || checkingTermux) return;
+    setCheckingTermux(true);
+    try {
+      const status = await checkTermuxTunnelStatus(target);
+      setTermuxStatus(status);
+    } catch {
+      setTermuxStatus({
+        online: false,
+        httpStatus: 0,
+        url: target,
+        error: 'Nu am putut verifica tunelul Termux.',
+      });
+    } finally {
+      setCheckingTermux(false);
+    }
+  };
+
+  const handleAuthorizeTermuxAll = async () => {
+    if (authorizingTermux || !termuxUrl.trim()) return;
+    setAuthorizingTermux(true);
+    setTermuxMessage(null);
+    try {
+      const res = await allowTermuxTunnelInNextDns(sessionToken, {
+        url: termuxUrl.trim(),
+        scope: 'all',
+        profileId: targetProfileId || selectedProfileId,
+      });
+      await onAccountUpdated();
+      const okCount = res.results.filter((r) => r.success).length;
+      setTermuxMessage(
+        `Autorizat pe ${res.targetsCount} profiluri (${okCount} reguli aplicate). BlockPage dezactivat și *.trycloudflare.com permis pentru a elimina eroarea SSL „Conexiunea nu este privată”.`
+      );
+      void handleCheckTermux();
+    } catch (err) {
+      setTermuxMessage(
+        err instanceof Error ? err.message : 'Eroare la autorizarea tunelului Termux.'
+      );
+    } finally {
+      setAuthorizingTermux(false);
+    }
+  };
+
   useEffect(() => {
     fetchAiCatalog()
       .then(setCatalog)
@@ -137,6 +211,7 @@ export function AiAutonomousView({
         aiServicesPolicy: aiPolicy,
         customGoal: customGoal.trim(),
         autoApply,
+        termuxTunnelUrl: termuxUrl.trim(),
       });
 
       if (res && res.plan) {
@@ -506,6 +581,114 @@ export function AiAutonomousView({
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{setupError}</span>
           </div>
+        )}
+      </section>
+
+      {/* Termux Pages & Cloudflare SSL Bypass Card */}
+      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <Terminal className="w-4 h-4 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
+            <div>
+              <h3 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-slate-100">
+                Acces Pagini Termux & Reparare SSL (`trycloudflare.com`)
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Păstrează accesul direct către paginile din Termux fără eroarea „Conexiunea nu este privată” (dezactivează BlockPage pe HTTPS și autorizează *.trycloudflare.com în NextDNS).
+              </p>
+            </div>
+          </div>
+
+          {termuxStatus && (
+            <span
+              className={`text-xs font-mono px-2.5 py-1 rounded border ${
+                termuxStatus.online
+                  ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-300'
+              }`}
+            >
+              {termuxStatus.online
+                ? `ONLINE · HTTP ${termuxStatus.httpStatus}${termuxStatus.latencyMs ? ` (${termuxStatus.latencyMs}ms)` : ''}`
+                : `OFFLINE / HTTP ${termuxStatus.httpStatus || 'ERR'}`}
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+          <span className="text-slate-500 dark:text-slate-400">Tuneluri salvate:</span>
+          {[
+            'https://bizarre-rotation-batteries-presenting.trycloudflare.com',
+            'https://honor-congratulations-scholar-von.trycloudflare.com',
+          ].map((presetUrl) => (
+            <button
+              key={presetUrl}
+              type="button"
+              onClick={() => {
+                setTermuxUrl(presetUrl);
+                void handleCheckTermux(presetUrl);
+              }}
+              className={`px-2.5 py-1 rounded border font-mono transition-colors truncate max-w-xs ${
+                termuxUrl === presetUrl
+                  ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
+                  : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:border-slate-300 dark:hover:border-slate-700'
+              }`}
+            >
+              {presetUrl.replace('https://', '')}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-col sm:flex-row gap-2">
+          <div className="relative flex-1">
+            <Globe className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="url"
+              value={termuxUrl}
+              onChange={(e) => setTermuxUrl(e.target.value)}
+              placeholder="https://....trycloudflare.com"
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-9 pr-3 py-2 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleCheckTermux()}
+              disabled={checkingTermux}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${checkingTermux ? 'animate-spin' : ''}`} />
+              Verifică stare
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleAuthorizeTermuxAll()}
+              disabled={authorizingTermux}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white whitespace-nowrap"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              {authorizingTermux ? 'Se aplică...' : 'Permite în NextDNS & Repară SSL'}
+            </button>
+
+            {termuxUrl.trim() && (
+              <a
+                href={termuxUrl.startsWith('http') ? termuxUrl : `https://${termuxUrl}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg bg-slate-900 dark:bg-blue-600 hover:bg-slate-800 dark:hover:bg-blue-700 text-white whitespace-nowrap"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                Deschide Termux
+              </a>
+            )}
+          </div>
+        </div>
+
+        {termuxMessage && (
+          <p className="text-xs text-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/60 rounded-lg px-3.5 py-2.5">
+            {termuxMessage}
+          </p>
         )}
       </section>
 

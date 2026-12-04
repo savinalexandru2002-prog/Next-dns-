@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import {
   checkZrokSessionStatus,
+  cleanupZrokAccount,
   connectZrokWithServerToken,
   connectZrokWithToken,
   disableZrokEnvironment,
@@ -104,6 +105,8 @@ export function ZrokView({ onAllowNextDnsDomain, hasNextDnsSession }: ZrokViewPr
   const [confirmDisableEnvId, setConfirmDisableEnvId] = useState<string | null>(null);
   const [appTunnel, setAppTunnel] = useState<ZrokAppTunnelInfo | null>(null);
   const [tunnelBusy, setTunnelBusy] = useState(false);
+  const [cleaningZrok, setCleaningZrok] = useState(false);
+  const [confirmStrictCleanup, setConfirmStrictCleanup] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
 
   useEffect(() => {
@@ -297,6 +300,35 @@ export function ZrokView({ onAllowNextDnsDomain, hasNextDnsSession }: ZrokViewPr
       window.setTimeout(() => setCopiedUrl(false), 2500);
     } catch {
       // Clipboard may be restricted in iframe
+    }
+  };
+
+  const handleCleanupZrok = async (mode: 'app-and-dead' | 'strict-one') => {
+    if (!sessionToken || cleaningZrok) return;
+    setCleaningZrok(true);
+    setActionError(null);
+    setConfirmStrictCleanup(false);
+    try {
+      const result = await cleanupZrokAccount(sessionToken, mode);
+      const removedShares = result.removedShares.filter((s) => s.success).length;
+      const disabledEnvs = result.disabledEnvironments.filter((e) => e.success).length;
+      const keptCount = result.keptShares.length;
+      if (removedShares === 0 && disabledEnvs === 0) {
+        setActionMessage(
+          `Contul Zrok este deja curat (${keptCount} ${keptCount === 1 ? 'tunel activ păstrat' : 'tuneluri active păstrate'}).`
+        );
+      } else {
+        setActionMessage(
+          `Curățenie finalizată: închise ${removedShares} tuneluri și ${disabledEnvs} medii goale · păstrate ${keptCount} tuneluri active.`
+        );
+      }
+      await refreshZrokData(sessionToken, duration);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Nu am putut curăța tunelurile Zrok.'
+      );
+    } finally {
+      setCleaningZrok(false);
     }
   };
 
@@ -899,14 +931,59 @@ export function ZrokView({ onAllowNextDnsDomain, hasNextDnsSession }: ZrokViewPr
 
       {/* Shares Table */}
       <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
               Tuneluri și share-uri active
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Inspectează endpoint-urile publice, permite-le în NextDNS sau oprește tunelurile active.
+              Inspectează endpoint-urile publice, permite-le în NextDNS sau curăță tunelurile duplicate.
             </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={cleaningZrok || loadingData}
+              onClick={() => void handleCleanupZrok('app-and-dead')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+            >
+              <Trash2 className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+              {cleaningZrok ? 'Se curăță...' : 'Curăță tunelurile duplicate'}
+            </button>
+
+            {allShares.length > 1 &&
+              (!confirmStrictCleanup ? (
+                <button
+                  type="button"
+                  disabled={cleaningZrok || loadingData}
+                  onClick={() => setConfirmStrictCleanup(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-rose-300 dark:border-rose-800 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 disabled:opacity-50 whitespace-nowrap"
+                >
+                  Păstrează strict 1 tunel
+                </button>
+              ) : (
+                <div className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 px-2.5 py-1 text-xs">
+                  <span className="text-rose-700 dark:text-rose-300 font-medium">
+                    Închizi toate celelalte?
+                  </span>
+                  <button
+                    type="button"
+                    disabled={cleaningZrok}
+                    onClick={() => void handleCleanupZrok('strict-one')}
+                    className="px-2 py-0.5 rounded bg-rose-600 text-white font-medium hover:bg-rose-700"
+                  >
+                    Confirmă
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmStrictCleanup(false)}
+                    className="text-slate-600 dark:text-slate-300 hover:underline"
+                  >
+                    Nu
+                  </button>
+                </div>
+              ))}
           </div>
         </div>
 

@@ -203,6 +203,132 @@ async function createApp() {
     }
   });
 
+  // Termux tunnel connectivity check & live status
+  app.get('/api/termux/status', async (req, res) => {
+    const rawUrl =
+      typeof req.query?.url === 'string' && req.query.url.trim()
+        ? req.query.url.trim()
+        : 'https://bizarre-rotation-batteries-presenting.trycloudflare.com';
+    try {
+      const parsedUrl = new URL(rawUrl.startsWith('http') ? rawUrl : `https://${rawUrl}`);
+      if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+        res.status(400).json({ error: 'Protocol invalid.' });
+        return;
+      }
+      const start = Date.now();
+      const upstream = await fetch(parsedUrl.toString(), {
+        method: 'GET',
+        headers: { 'User-Agent': 'NextDNS-Vizual-TermuxCheck/1.0' },
+        signal: AbortSignal.timeout(6000),
+      });
+      const latencyMs = Date.now() - start;
+      res.json({
+        online: upstream.status < 500,
+        httpStatus: upstream.status,
+        statusText: upstream.statusText,
+        latencyMs,
+        url: parsedUrl.toString(),
+        host: parsedUrl.hostname,
+      });
+    } catch (err) {
+      res.json({
+        online: false,
+        httpStatus: 0,
+        error: err instanceof Error ? err.message : 'Conexiune eșuată',
+        url: rawUrl,
+      });
+    }
+  });
+
+  // Dedicated one-click Termux allowlist addition across current or all NextDNS profiles
+  app.post('/api/termux/allowlist', async (req, res) => {
+    const apiKey = getApiKeyForRequest(req);
+    if (!apiKey) {
+      res.status(401).json({ error: 'Sesiune neautentificată.' });
+      return;
+    }
+    const rawUrl =
+      typeof req.body?.url === 'string' && req.body.url.trim()
+        ? req.body.url.trim()
+        : 'https://bizarre-rotation-batteries-presenting.trycloudflare.com';
+    let host = 'bizarre-rotation-batteries-presenting.trycloudflare.com';
+    try {
+      const u = new URL(rawUrl.startsWith('http') ? rawUrl : `https://${rawUrl}`);
+      if (u.hostname) host = u.hostname.toLowerCase();
+    } catch {
+      // fallback to default
+    }
+
+    const targetScope = req.body?.scope === 'all' ? 'all' : 'current';
+    const profileId = typeof req.body?.profileId === 'string' ? req.body.profileId : '';
+
+    const domainsToAllow = Array.from(
+      new Set([host, '*.trycloudflare.com', 'trycloudflare.com'])
+    );
+
+    try {
+      const profilesRes = await forwardNextDns(apiKey, '/profiles');
+      const allProfiles =
+        ((profilesRes.data as { data?: Array<{ id: string; name: string }> })?.data ?? []);
+      const targets =
+        targetScope === 'all'
+          ? allProfiles
+          : allProfiles.filter((p) => p.id === profileId);
+
+      const applied: Array<{
+        profileId: string;
+        profileName: string;
+        domain: string;
+        success: boolean;
+      }> = [];
+
+      for (const p of targets) {
+        // Disable blockPage on the profile to eliminate SSL certificate warnings ("Conexiunea nu este privată")
+        await forwardNextDns(apiKey, `/profiles/${encodeURIComponent(p.id)}/settings/blockPage`, {
+          method: 'PATCH',
+          body: { enabled: false },
+        }).catch(() => null);
+
+        // Allow developer/Termux tunneling endpoints (Cloudflare/Zrok) and newly active tunnel subdomains
+        await forwardNextDns(apiKey, `/profiles/${encodeURIComponent(p.id)}/security`, {
+          method: 'PATCH',
+          body: {
+            tunnelingEndpoints: false,
+            newlyActiveDomains: false,
+            nrd: false,
+          },
+        }).catch(() => null);
+
+        for (const dom of domainsToAllow) {
+          const r = await forwardNextDns(
+            apiKey,
+            `/profiles/${encodeURIComponent(p.id)}/allowlist`,
+            {
+              method: 'POST',
+              body: { id: dom, active: true },
+            }
+          );
+          applied.push({
+            profileId: p.id,
+            profileName: p.name,
+            domain: dom,
+            success: r.status < 400,
+          });
+        }
+      }
+
+      res.json({
+        domains: domainsToAllow,
+        targetsCount: targets.length,
+        results: applied,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Eroare la adăugarea în allowlist.',
+      });
+    }
+  });
+
   // Connect using optional server-configured NEXTDNS_API_KEY
   app.post('/api/session/server-key', async (_req, res) => {
     try {
@@ -492,7 +618,19 @@ async function createApp() {
       'typosquatting',
       'dga',
       'nrd',
+      'newlyActiveDomains',
+      'algorithmicallyGeneratedDomains',
+      'freeHostingDomains',
       'ddns',
+      'tunnelingEndpoints',
+      'dataDropServices',
+      'residentialHosting',
+      'untrustedCertificates',
+      'fastFluxNetworks',
+      'dnsDataExfiltration',
+      'dnsPayloadDelivery',
+      'decentralizedWebGateways',
+      'highRiskTlds',
       'parking',
       'csam',
     ]);

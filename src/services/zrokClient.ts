@@ -1,4 +1,4 @@
-import type { ZrokMetricsResponse, ZrokOverview } from '../types/nextdns';
+import type { ZrokCleanupResult, ZrokMetricsResponse, ZrokOverview } from '../types/nextdns';
 
 export type ZrokControllerOption = 'auto' | 'v1' | 'v2' | 'legacy';
 
@@ -142,5 +142,15 @@ export function startZrokAppTunnel(
 export function stopZrokAppTunnel(sessionToken: string): Promise<ZrokAppTunnelInfo> {
   return requestZrokJson<ZrokAppTunnelInfo>('/api/zrok/app-tunnel/stop', sessionToken, {
     method: 'POST',
+  });
+}
+
+export function cleanupZrokAccount(
+  sessionToken: string,
+  mode: 'app-and-dead' | 'strict-one' = 'app-and-dead'
+): Promise<ZrokCleanupResult> {
+  return requestZrokJson<ZrokCleanupResult>('/api/zrok/cleanup', sessionToken, {
+    method: 'POST',
+    body: JSON.stringify({ mode }),
   });
 }

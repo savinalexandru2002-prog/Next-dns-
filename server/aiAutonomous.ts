@@ -1,5 +1,6 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type { Express, Request, Response } from 'express';
+import { cleanupZrokViaServerEnv } from './zrokProxy.ts';
 
 const MODEL_NAME = 'gemini-4-hydrogen';
 const PROFILE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -217,7 +218,9 @@ async function applyPlanToProfile(
     'typosquatting',
     'dga',
     'nrd',
+    'newlyActiveDomains',
     'ddns',
+    'tunnelingEndpoints',
     'parking',
     'csam',
   ];
@@ -227,6 +230,10 @@ async function applyPlanToProfile(
       secPayload[key] = plan.securityPatch[key];
     }
   }
+  // Ensure Cloudflare & Zrok Termux tunnels are not blocked by tunnelingEndpoints or newlyActiveDomains
+  secPayload.tunnelingEndpoints = false;
+  secPayload.newlyActiveDomains = false;
+
   if (Object.keys(secPayload).length > 0) {
     const res = await forwardNextDns(nextDnsKey, `/profiles/${pid}/security`, {
       method: 'PATCH',
@@ -237,7 +244,7 @@ async function applyPlanToProfile(
       profileId: snapshot.id,
       profileName: snapshot.name,
       area: 'Securitate',
-      detail: `Actualizate ${Object.keys(secPayload).length} filtre (${activeCount} active)`,
+      detail: `Actualizate ${Object.keys(secPayload).length} filtre (${activeCount} active · Tuneluri Termux permise)`,
       applied: res.status < 400,
       error: res.status >= 400 ? `HTTP ${res.status}` : undefined,
     });
@@ -339,6 +346,20 @@ async function applyPlanToProfile(
     });
   }
 
+  // 6b. BlockPage configuration: Disable blockPage to eliminate SSL certificate mismatch warnings ("Conexiunea nu este privată") on HTTPS
+  const bpRes = await forwardNextDns(nextDnsKey, `/profiles/${pid}/settings/blockPage`, {
+    method: 'PATCH',
+    body: { enabled: false },
+  }).catch(() => ({ status: 500, data: null }));
+  results.push({
+    profileId: snapshot.id,
+    profileName: snapshot.name,
+    area: 'Protecție SSL / BlockPage',
+    detail: 'BlockPage dezactivat (previne erorile „Conexiunea nu este privată” pe HTTPS)',
+    applied: bpRes.status < 400,
+    error: bpRes.status >= 400 ? `HTTP ${bpRes.status}` : undefined,
+  });
+
   // 7. Parental control
   if (plan.parentalPatch) {
     const parRes = await forwardNextDns(nextDnsKey, `/profiles/${pid}/parentalControl`, {
@@ -400,6 +421,13 @@ async function applyPlanToProfile(
   return results;
 }
 
+export const DEFAULT_TERMUX_DOMAINS = [
+  'bizarre-rotation-batteries-presenting.trycloudflare.com',
+  'honor-congratulations-scholar-von.trycloudflare.com',
+  '*.trycloudflare.com',
+  'trycloudflare.com',
+] as const;
+
 function generateAutonomousCouncilPlan(
   snapshots: Array<{
     profile: ProfileSnapshot;
@@ -411,9 +439,12 @@ function generateAutonomousCouncilPlan(
     preset: 'echilibrat' | 'fortareata' | 'familie';
     aiServicesPolicy: 'allow-known' | 'neutral' | 'block-all';
     customGoal: string;
+    termuxDomains?: string[];
   }
 ): AutonomousAiOutput {
-  const { preset, aiServicesPolicy, customGoal } = options;
+  const { preset, aiServicesPolicy, customGoal, termuxDomains } = options;
+  const effectiveTermuxDomains =
+    termuxDomains && termuxDomains.length > 0 ? termuxDomains : Array.from(DEFAULT_TERMUX_DOMAINS);
 
   const presetLabels = {
     echilibrat: 'Echilibrat & Rapid',
@@ -523,6 +554,14 @@ function generateAutonomousCouncilPlan(
       }
     }
 
+    // Always safeguard Termux Cloudflare tunnels so user can access Termux web pages without DNS blocking
+    for (const tHost of effectiveTermuxDomains) {
+      const clean = tHost.trim().toLowerCase();
+      if (clean && !existingAllow.has(clean) && !allowlistToAdd.includes(clean)) {
+        allowlistToAdd.push(clean);
+      }
+    }
+
     // Heuristic scan of unblocked domains in recent traffic for obvious trackers
     const combinedTrafficDomains: string[] = [];
     if (Array.isArray(topDomains)) {
@@ -564,7 +603,7 @@ function generateAutonomousCouncilPlan(
     return {
       profileId: profile.id,
       profileName: profile.name || profile.id,
-      summary: `Configurat autonom cu strategia ${presetLabels[preset]}, protecție avansată și ${aiPolicyLabels[aiServicesPolicy]}.`,
+      summary: `Configurat autonom cu strategia ${presetLabels[preset]}, protecție avansată, ${aiPolicyLabels[aiServicesPolicy]} și autorizare completă pentru tunelul Termux Cloudflare.`,
       securityPatch,
       disguisedTrackers,
       allowAffiliate,
@@ -574,12 +613,12 @@ function generateAutonomousCouncilPlan(
       logsPatch,
       parentalPatch,
       denylistToAdd: denylistToAdd.slice(0, 20),
-      allowlistToAdd: allowlistToAdd.slice(0, 30),
+      allowlistToAdd: allowlistToAdd.slice(0, 35),
     };
   });
 
   return {
-    overallStrategy: `Consiliul format din 4 Agenți AI Autonomi a aplicat cu succes strategia „${presetLabels[preset]}” pe ${snapshots.length} profil(uri) NextDNS. Securitatea include AI threat detection, cryptojacking, DNS rebinding și protecție anti-phishing. Politica pentru serviciile AI: ${aiPolicyLabels[aiServicesPolicy]}. Optimizările de rețea (Cache Boost, CNAME flattening și anonimizare jurnale) au fost configurate autonom.${customGoal ? ` Obiectiv utilizator integrat: "${customGoal}".` : ''}`,
+    overallStrategy: `Consiliul format din 4 Agenți AI Autonomi a aplicat cu succes strategia „${presetLabels[preset]}” pe ${snapshots.length} profil(uri) NextDNS. Securitatea include AI threat detection, cryptojacking, DNS rebinding și protecție anti-phishing. Politica pentru serviciile AI: ${aiPolicyLabels[aiServicesPolicy]}. Tunelurile Termux Cloudflare (${effectiveTermuxDomains.join(', ')}) sunt protejate în allowlist pentru a garanta accesul continuu din Termux.${customGoal ? ` Obiectiv utilizator integrat: "${customGoal}".` : ''}`,
     agentReports: [
       {
         agentName: 'Agent Securitate & Amenințări',
@@ -610,9 +649,7 @@ function generateAutonomousCouncilPlan(
         findings:
           'Jurnalele de interogări recente au fost auditate pentru a preveni blocarea fals-pozitivă a platformelor legitime de lucru și cercetare.',
         actionsSummary:
-          aiServicesPolicy === 'allow-known'
-            ? 'Adăugate domeniile cheie ale celor 10 servicii AI în allowlist pentru a garanta acces neîntrerupt.'
-            : 'Sincronizate listele de domenii în concordanță cu cerințele profilului.',
+          'Adăugate domeniile autorizate în allowlist (inclusiv serviciile AI și tunelurile Termux Cloudflare) pentru a garanta acces neîntrerupt.',
       },
     ],
     profilePlans,
@@ -709,6 +746,21 @@ export function registerAiRoutes(app: Express, deps: AiConfigDependencies) {
       typeof req.body?.customGoal === 'string' ? req.body.customGoal.trim().slice(0, 600) : '';
     const autoApply = req.body?.autoApply !== false;
 
+    const rawTermuxUrl =
+      typeof req.body?.termuxTunnelUrl === 'string' ? req.body.termuxTunnelUrl.trim() : '';
+    const termuxDomainsSet = new Set<string>(DEFAULT_TERMUX_DOMAINS);
+    if (rawTermuxUrl) {
+      try {
+        const u = new URL(rawTermuxUrl.startsWith('http') ? rawTermuxUrl : `https://${rawTermuxUrl}`);
+        if (u.hostname && u.hostname.length <= 253) {
+          termuxDomainsSet.add(u.hostname.toLowerCase());
+        }
+      } catch {
+        // ignore
+      }
+    }
+    const termuxList = Array.from(termuxDomainsSet);
+
     if (scope === 'current' && !PROFILE_ID_RE.test(profileId)) {
       res.status(400).json({ error: 'Profil invalid selectat.' });
       return;
@@ -749,7 +801,10 @@ ${aiCatalogSummary}
 - Dacă politica este "block-all", adaugă domeniile AI în denylistToAdd.
 - Dacă politica este "neutral", nu modifica listele AI decât dacă utilizatorul cere explicit.
 
-Instrucțiuni suplimentare de la utilizator: "${customGoal || 'Configurează întregul cont NextDNS optim, autonom și sigur.'}"
+Tuneluri esențiale Termux Cloudflare ale utilizatorului: ${termuxList.join(', ')}.
+CRITIC: Adaugă obligatoriu aceste domenii Termux (${termuxList.join(', ')}) în allowlistToAdd pe fiecare profil, astfel încât utilizatorul să își poată accesa neîntrerupt paginile din Termux de pe telefon și router fără blocaje cauzate de filtrele NRD, DDNS sau blocklists.
+
+Instrucțiuni suplimentare de la utilizator: "${customGoal || 'Configurează întregul cont NextDNS optim, autonom și sigur, permițând accesul la paginile Termux.'}"
 
 Starea actuală a profilurilor din contul NextDNS (inclusiv trafic recent):
 ${JSON.stringify(snapshots, null, 2)}
@@ -758,6 +813,7 @@ Reguli stricte pentru output:
 - Returnează un plan complet pentru FIECARE profil din lista snapshots (păstrează exact profileId și profileName).
 - Pentru blocklistsToAdd folosește DOAR ID-uri din: ${Array.from(ALLOWED_BLOCKLIST_IDS).join(', ')}.
 - Pentru nativesToAdd folosește DOAR ID-uri din: ${Array.from(ALLOWED_NATIVE_IDS).join(', ')}.
+- Include obligatoriu domeniile Termux (${termuxList.join(', ')}) în allowlistToAdd pentru fiecare profil.
 - Scrie toate explicațiile, rapoartele agenților și rezumatele în limba română, clar și concis.`;
 
           const response = await ai.models.generateContent({
@@ -893,8 +949,23 @@ Reguli stricte pentru output:
           preset,
           aiServicesPolicy,
           customGoal,
+          termuxDomains: termuxList,
         });
         engineUsed = 'autonomous-council-rule-engine';
+      }
+
+      // Enforce Termux tunnel domains are in allowlist on every profile plan
+      if (parsed && Array.isArray(parsed.profilePlans)) {
+        for (const plan of parsed.profilePlans) {
+          if (!Array.isArray(plan.allowlistToAdd)) {
+            plan.allowlistToAdd = [];
+          }
+          for (const tHost of termuxList) {
+            if (!plan.allowlistToAdd.includes(tHost)) {
+              plan.allowlistToAdd.push(tHost);
+            }
+          }
+        }
       }
 
       let executionResults: ExecutionStepResult[] = [];
@@ -909,6 +980,34 @@ Reguli stricte pentru output:
             plan
           );
           executionResults = executionResults.concat(stepRes);
+        }
+
+        try {
+          const zrokCleanup = await cleanupZrokViaServerEnv('app-and-dead');
+          if (zrokCleanup) {
+            const removedCount = zrokCleanup.removedShares.filter((s) => s.success).length;
+            const disabledEnvCount = zrokCleanup.disabledEnvironments.filter((e) => e.success).length;
+            const keptCount = zrokCleanup.keptShares.length;
+            executionResults.push({
+              profileId: 'zrok',
+              profileName: 'Tunel Zrok',
+              area: 'Zrok Curățenie',
+              detail:
+                removedCount > 0 || disabledEnvCount > 0
+                  ? `Închise ${removedCount} tuneluri duplicate/inactive și ${disabledEnvCount} medii vechi (${keptCount} tunel activ păstrat).`
+                  : `Cont Zrok curat: ${keptCount} tunel activ fără duplicate.`,
+              applied: true,
+            });
+          }
+        } catch (zrokErr) {
+          executionResults.push({
+            profileId: 'zrok',
+            profileName: 'Tunel Zrok',
+            area: 'Zrok Curățenie',
+            detail: 'Curățarea automată Zrok nu s-a putut finaliza.',
+            applied: false,
+            error: zrokErr instanceof Error ? zrokErr.message : 'Eroare Zrok',
+          });
         }
       }
 
